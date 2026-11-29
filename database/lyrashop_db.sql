@@ -1,7 +1,7 @@
 -- LyraShop complete inspection database (schema + seed records).
 -- Generated file. Prefer 01_schema.sql and 02_seed_data.sql for easier review.
 
--- Generated from Flyway V1-V41. Do not edit by hand.
+-- Generated from Flyway V1-V49. Do not edit by hand.
 -- MySQL 8.0+. DESTRUCTIVE: recreates the local inspection database.
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
@@ -285,17 +285,6 @@ CREATE TABLE reviews (
     CONSTRAINT chk_reviews_rating CHECK (rating BETWEEN 1 AND 5),
     INDEX idx_reviews_product_created (product_id, created_at, id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-
-
--- =============================================================================
--- V9__allow_vnpay_payment_method - structure
--- =============================================================================
-
-ALTER TABLE orders DROP CHECK chk_orders_payment_method;
-
-ALTER TABLE orders
-    ADD CONSTRAINT chk_orders_payment_method
-        CHECK (payment_method IN ('COD', 'VNPAY'));
 
 
 -- =============================================================================
@@ -864,6 +853,124 @@ CREATE TABLE customer_support_notes (
     CONSTRAINT fk_customer_support_notes_created_by FOREIGN KEY (created_by) REFERENCES users(id)
 );
 
+
+-- =============================================================================
+-- V43__sepay_qr_payments - structure
+-- =============================================================================
+
+ALTER TABLE orders DROP CHECK chk_orders_payment_method;
+
+ALTER TABLE orders ADD CONSTRAINT chk_orders_payment_method
+    CHECK (payment_method IN ('COD', 'SEPAY'));
+
+CREATE TABLE sepay_payment_requests (
+    order_id BINARY(16) NOT NULL,
+    payment_code VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    amount DECIMAL(12,2) NOT NULL,
+    bank_code VARCHAR(30) NOT NULL,
+    account_number VARCHAR(40) NOT NULL,
+    account_name VARCHAR(120) NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    CONSTRAINT pk_sepay_payment_requests PRIMARY KEY (order_id),
+    CONSTRAINT uq_sepay_payment_code UNIQUE (payment_code),
+    CONSTRAINT fk_sepay_payment_order FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE RESTRICT,
+    CONSTRAINT chk_sepay_payment_amount CHECK (amount > 0)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+
+CREATE TABLE sepay_webhook_transactions (
+    transaction_id BIGINT NOT NULL,
+    payment_code VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    order_id BINARY(16) NULL,
+    account_number VARCHAR(40) NULL,
+    amount DECIMAL(12,2) NOT NULL,
+    outcome VARCHAR(30) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    reason VARCHAR(60) NULL,
+    received_at DATETIME(6) NOT NULL,
+    CONSTRAINT pk_sepay_webhook_transactions PRIMARY KEY (transaction_id),
+    CONSTRAINT fk_sepay_webhook_order FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE RESTRICT,
+    INDEX idx_sepay_webhook_outcome_received (outcome, received_at)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+
+
+-- =============================================================================
+-- V44__sepay_api_reconciliation - structure
+-- =============================================================================
+
+ALTER TABLE sepay_payment_requests
+    ADD COLUMN last_api_poll_at DATETIME(6) NULL,
+    ADD INDEX idx_sepay_requests_api_poll (last_api_poll_at, created_at);
+
+CREATE TABLE sepay_api_transactions (
+    transaction_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    payment_code VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    order_id BINARY(16) NOT NULL,
+    account_number VARCHAR(40) NOT NULL,
+    amount DECIMAL(12,2) NOT NULL,
+    outcome VARCHAR(30) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    reason VARCHAR(60) NULL,
+    received_at DATETIME(6) NOT NULL,
+    CONSTRAINT pk_sepay_api_transactions PRIMARY KEY (transaction_id),
+    CONSTRAINT fk_sepay_api_order FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE RESTRICT,
+    INDEX idx_sepay_api_outcome_received (outcome, received_at)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+
+
+-- =============================================================================
+-- V46__sepay_reconciliation_resolutions - structure
+-- =============================================================================
+
+CREATE TABLE sepay_reconciliation_resolutions (
+    source VARCHAR(10) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    transaction_id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    action VARCHAR(30) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    order_id BINARY(16) NULL,
+    note VARCHAR(1000) NOT NULL,
+    reference VARCHAR(100) NULL,
+    resolved_by BINARY(16) NOT NULL,
+    resolved_at DATETIME(6) NOT NULL,
+    CONSTRAINT pk_sepay_reconciliation_resolutions PRIMARY KEY (source, transaction_id),
+    CONSTRAINT fk_sepay_resolution_order FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_sepay_resolution_admin FOREIGN KEY (resolved_by) REFERENCES users (id) ON DELETE RESTRICT,
+    CONSTRAINT chk_sepay_resolution_source CHECK (source IN ('WEBHOOK', 'API')),
+    CONSTRAINT chk_sepay_resolution_action CHECK (action IN ('CONFIRM_PAYMENT', 'REFUND_RECORDED', 'DISMISS')),
+    CONSTRAINT chk_sepay_resolution_note CHECK (CHAR_LENGTH(TRIM(note)) > 0),
+    CONSTRAINT chk_sepay_resolution_reference CHECK (
+        action <> 'REFUND_RECORDED' OR (reference IS NOT NULL AND CHAR_LENGTH(TRIM(reference)) > 0)
+    ),
+    CONSTRAINT chk_sepay_resolution_payment_order CHECK (action <> 'CONFIRM_PAYMENT' OR order_id IS NOT NULL),
+    INDEX idx_sepay_resolution_time (resolved_at, source, transaction_id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+
+
+-- =============================================================================
+-- V48__failed_delivery_and_shipment_returns - structure
+-- =============================================================================
+
+ALTER TABLE orders
+    ADD COLUMN delivery_failure_count INT NOT NULL DEFAULT 0,
+    ADD COLUMN delivery_failure_reason VARCHAR(400) NULL,
+    ADD COLUMN delivery_failed_at DATETIME(6) NULL,
+    ADD COLUMN return_to_shop_reason VARCHAR(400) NULL,
+    ADD COLUMN return_to_shop_started_at DATETIME(6) NULL,
+    ADD COLUMN returned_to_shop_at DATETIME(6) NULL,
+    ADD CONSTRAINT chk_orders_delivery_failure_count CHECK (delivery_failure_count >= 0);
+
+ALTER TABLE orders DROP CHECK chk_orders_status;
+
+ALTER TABLE orders ADD CONSTRAINT chk_orders_status CHECK (status IN (
+    'PENDING', 'CONFIRMED', 'PROCESSING', 'SHIPPING', 'DELIVERED', 'CANCELLED',
+    'DELIVERY_FAILED', 'RETURNING_TO_SHOP', 'RETURNED_TO_SHOP'
+));
+
+
+-- =============================================================================
+-- V49__deduplicate_order_notification_emails - structure
+-- =============================================================================
+
+ALTER TABLE email_outbox
+    ADD COLUMN event_key VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    ADD CONSTRAINT uk_email_outbox_event UNIQUE (event_key);
+
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- Seed/demo records separated from table definitions.
@@ -1374,19 +1481,6 @@ UPDATE newsletter_subscriptions SET confirmed_at = created_at WHERE is_active = 
 
 
 -- =============================================================================
--- V22__add_order_expiration - records
--- =============================================================================
-
-UPDATE orders
-SET expires_at = CASE
-    WHEN payment_method = 'VNPAY' AND payment_status = 'UNPAID'
-        THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
-    ELSE DATE_ADD(created_at, INTERVAL 24 HOUR)
-END
-WHERE status = 'PENDING';
-
-
--- =============================================================================
 -- V24__create_brand_settings - records
 -- =============================================================================
 
@@ -1661,6 +1755,21 @@ UPDATE admin_audit_logs SET action = method WHERE action IS NULL;
 
 
 -- =============================================================================
+-- V47__expire_unpaid_sepay_orders - records
+-- =============================================================================
+
+UPDATE orders
+SET expires_at = DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 MINUTE)
+WHERE payment_method = 'SEPAY' AND status = 'PENDING'
+  AND payment_status = 'UNPAID' AND expires_at IS NULL;
+
+UPDATE orders
+SET expires_at = NULL
+WHERE payment_method = 'SEPAY' AND status = 'PENDING'
+  AND payment_status = 'PAID' AND expires_at IS NOT NULL;
+
+
+-- =============================================================================
 -- Final-schema data normalization
 -- =============================================================================
 
@@ -1670,10 +1779,9 @@ WHERE subtotal_amount = 0;
 
 UPDATE orders
 SET expires_at = CASE
-    WHEN payment_method = 'VNPAY' AND payment_status = 'UNPAID'
-        THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
+    WHEN payment_method = 'SEPAY' THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
     ELSE DATE_ADD(created_at, INTERVAL 24 HOUR)
 END
-WHERE status = 'PENDING' AND expires_at IS NULL;
+WHERE status = 'PENDING' AND payment_status = 'UNPAID' AND expires_at IS NULL;
 
 SET FOREIGN_KEY_CHECKS = 1;

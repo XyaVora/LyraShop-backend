@@ -33,6 +33,12 @@ public record OrderResponse(
         String trackingUrl,
         Instant estimatedDeliveryAt,
         Instant deliveredAt,
+        int deliveryFailureCount,
+        String deliveryFailureReason,
+        Instant deliveryFailedAt,
+        String returnToShopReason,
+        Instant returnToShopStartedAt,
+        Instant returnedToShopAt,
         Instant returnDeadline,
         boolean returnEligible,
         Instant expiresAt,
@@ -43,13 +49,13 @@ public record OrderResponse(
         Instant createdAt,
         Instant updatedAt,
         List<OrderItemResponse> items,
-        @JsonInclude(JsonInclude.Include.NON_NULL) String paymentUrl
+        @JsonInclude(JsonInclude.Include.NON_NULL) SepayPaymentDetails sepay
 ) {
     public static OrderResponse from(ShopOrder order) {
         return from(order, null);
     }
 
-    public static OrderResponse from(ShopOrder order, String paymentUrl) {
+    public static OrderResponse from(ShopOrder order, SepayPaymentDetails sepay) {
         return new OrderResponse(
                 order.getId(),
                 order.getSubtotalAmount(),
@@ -75,6 +81,12 @@ public record OrderResponse(
                 order.getTrackingUrl(),
                 order.getEstimatedDeliveryAt(),
                 order.getDeliveredAt(),
+                order.getDeliveryFailureCount(),
+                order.getDeliveryFailureReason(),
+                order.getDeliveryFailedAt(),
+                order.getReturnToShopReason(),
+                order.getReturnToShopStartedAt(),
+                order.getReturnedToShopAt(),
                 order.getReturnDeadline(),
                 order.canRequestReturn(Instant.now()),
                 order.getExpiresAt(),
@@ -85,7 +97,7 @@ public record OrderResponse(
                 order.getCreatedAt(),
                 order.getUpdatedAt(),
                 order.getItems().stream().map(OrderItemResponse::from).toList(),
-                paymentUrl
+                sepay
         );
     }
 }

@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.multipart.MultipartFile;
 
-import jakarta.servlet.http.HttpServletRequest;
 
 import com.lyrashop.order.dto.CreateOrderRequest;
 import com.lyrashop.order.dto.CancelOrderRequest;
@@ -57,11 +56,10 @@ public class OrderController {
     public ResponseEntity<OrderResponse> create(
             Authentication authentication,
             @Valid @RequestBody CreateOrderRequest request,
-            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
-            HttpServletRequest httpRequest
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(orderService.create(userId(authentication), request, httpRequest.getRemoteAddr(), idempotencyKey));
+                .body(orderService.create(userId(authentication), request, idempotencyKey));
     }
 
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
@@ -91,13 +89,6 @@ public class OrderController {
     @PutMapping(path = "/{id}/confirm-received", produces = MediaType.APPLICATION_JSON_VALUE)
     public OrderResponse confirmReceived(Authentication authentication, @PathVariable String id) {
         return orderService.confirmReceived(userId(authentication), orderId(id));
-    }
-
-    @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
-    @PostMapping(path = "/{id}/retry-payment", produces = MediaType.APPLICATION_JSON_VALUE)
-    public OrderResponse retryPayment(Authentication authentication, @PathVariable String id,
-            HttpServletRequest request) {
-        return orderService.retryPayment(userId(authentication), orderId(id), request.getRemoteAddr());
     }
 
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")

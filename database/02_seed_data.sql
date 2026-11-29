@@ -506,19 +506,6 @@ UPDATE newsletter_subscriptions SET confirmed_at = created_at WHERE is_active = 
 
 
 -- =============================================================================
--- V22__add_order_expiration - records
--- =============================================================================
-
-UPDATE orders
-SET expires_at = CASE
-    WHEN payment_method = 'VNPAY' AND payment_status = 'UNPAID'
-        THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
-    ELSE DATE_ADD(created_at, INTERVAL 24 HOUR)
-END
-WHERE status = 'PENDING';
-
-
--- =============================================================================
 -- V24__create_brand_settings - records
 -- =============================================================================
 
@@ -793,6 +780,21 @@ UPDATE admin_audit_logs SET action = method WHERE action IS NULL;
 
 
 -- =============================================================================
+-- V47__expire_unpaid_sepay_orders - records
+-- =============================================================================
+
+UPDATE orders
+SET expires_at = DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 MINUTE)
+WHERE payment_method = 'SEPAY' AND status = 'PENDING'
+  AND payment_status = 'UNPAID' AND expires_at IS NULL;
+
+UPDATE orders
+SET expires_at = NULL
+WHERE payment_method = 'SEPAY' AND status = 'PENDING'
+  AND payment_status = 'PAID' AND expires_at IS NOT NULL;
+
+
+-- =============================================================================
 -- Final-schema data normalization
 -- =============================================================================
 
@@ -802,10 +804,9 @@ WHERE subtotal_amount = 0;
 
 UPDATE orders
 SET expires_at = CASE
-    WHEN payment_method = 'VNPAY' AND payment_status = 'UNPAID'
-        THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
+    WHEN payment_method = 'SEPAY' THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
     ELSE DATE_ADD(created_at, INTERVAL 24 HOUR)
 END
-WHERE status = 'PENDING' AND expires_at IS NULL;
+WHERE status = 'PENDING' AND payment_status = 'UNPAID' AND expires_at IS NULL;
 
 SET FOREIGN_KEY_CHECKS = 1;

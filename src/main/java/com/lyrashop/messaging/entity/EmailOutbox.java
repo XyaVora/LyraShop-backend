@@ -17,6 +17,7 @@ import jakarta.persistence.Table;
 public class EmailOutbox {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+    @Column(name = "event_key", length = 100, unique = true) private String eventKey;
     @Column(name = "from_address", nullable = false, length = 255) private String fromAddress;
     @Column(name = "recipient", nullable = false, length = 255) private String recipient;
     @Column(name = "subject", nullable = false, length = 255) private String subject;
@@ -65,4 +66,13 @@ public class EmailOutbox {
     public String getRecipient() { return recipient; }
     public String getSubject() { return subject; }
     public String getBody() { return body; }
+    public String getEventKey() { return eventKey; }
+    public String getStatus() { return status; }
+    public int getAttempts() { return attempts; }
+    public Instant getNextAttemptAt() { return nextAttemptAt; }
+    public Instant getSentAt() { return sentAt; }
+
+    public boolean isDue(Instant now) {
+        return "PENDING".equals(status) && !nextAttemptAt.isAfter(now);
+    }
 }

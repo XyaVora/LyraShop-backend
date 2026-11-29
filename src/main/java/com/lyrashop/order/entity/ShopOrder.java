@@ -124,6 +124,24 @@ public class ShopOrder {
     @Column(name = "delivered_at")
     private Instant deliveredAt;
 
+    @Column(name = "delivery_failure_count", nullable = false)
+    private int deliveryFailureCount;
+
+    @Column(name = "delivery_failure_reason", length = 400)
+    private String deliveryFailureReason;
+
+    @Column(name = "delivery_failed_at")
+    private Instant deliveryFailedAt;
+
+    @Column(name = "return_to_shop_reason", length = 400)
+    private String returnToShopReason;
+
+    @Column(name = "return_to_shop_started_at")
+    private Instant returnToShopStartedAt;
+
+    @Column(name = "returned_to_shop_at")
+    private Instant returnedToShopAt;
+
     @Column(name = "expires_at")
     private Instant expiresAt;
 
@@ -239,6 +257,9 @@ public class ShopOrder {
     }
 
     public void transitionTo(OrderStatus next) {
+        if (isExpired(Instant.now())) {
+            throw new IllegalStateException("expired orders cannot be confirmed");
+        }
         OrderStatus expected = switch (status) {
             case PENDING -> OrderStatus.CONFIRMED;
             case CONFIRMED -> OrderStatus.PROCESSING;
@@ -273,6 +294,49 @@ public class ShopOrder {
             throw new IllegalStateException("only shipping orders can be confirmed as received");
         }
         transitionTo(OrderStatus.DELIVERED);
+    }
+
+    public void reportDeliveryFailure(String reason) {
+        requireDeliveryStatus(OrderStatus.SHIPPING);
+        String checkedReason = deliveryReason(reason);
+        deliveryFailureCount = Math.addExact(deliveryFailureCount, 1);
+        deliveryFailureReason = checkedReason;
+        deliveryFailedAt = Instant.now();
+        estimatedDeliveryAt = null;
+        status = OrderStatus.DELIVERY_FAILED;
+    }
+
+    public void retryDelivery(String reason) {
+        requireDeliveryStatus(OrderStatus.DELIVERY_FAILED);
+        deliveryReason(reason);
+        estimatedDeliveryAt = null;
+        status = OrderStatus.SHIPPING;
+    }
+
+    public void startReturnToShop(String reason) {
+        requireDeliveryStatus(OrderStatus.DELIVERY_FAILED);
+        returnToShopReason = deliveryReason(reason);
+        returnToShopStartedAt = Instant.now();
+        estimatedDeliveryAt = null;
+        status = OrderStatus.RETURNING_TO_SHOP;
+    }
+
+    public void receiveReturnedShipment(String reason) {
+        requireDeliveryStatus(OrderStatus.RETURNING_TO_SHOP);
+        deliveryReason(reason);
+        returnedToShopAt = Instant.now();
+        status = OrderStatus.RETURNED_TO_SHOP;
+    }
+
+    private void requireDeliveryStatus(OrderStatus expected) {
+        if (status != expected) throw new IllegalStateException("invalid delivery transition");
+    }
+
+    private static String deliveryReason(String reason) {
+        if (reason == null || reason.isBlank() || reason.strip().length() > 400) {
+            throw new IllegalArgumentException("delivery reason must contain 1 to 400 characters");
+        }
+        return reason.strip();
     }
 
     public void assignTracking(String carrier, String code, String url, Instant estimatedDeliveryAt) {
@@ -334,10 +398,12 @@ public class ShopOrder {
         }
         paymentStatus = PaymentStatus.PAID;
         if (paidAt == null) paidAt = Instant.now();
+        expiresAt = null;
     }
 
     public boolean isExpired(Instant now) {
-        return status == OrderStatus.PENDING && expiresAt != null && !expiresAt.isAfter(now);
+        return status == OrderStatus.PENDING && paymentStatus == PaymentStatus.UNPAID
+                && expiresAt != null && !expiresAt.isAfter(now);
     }
 
     public void expire(Instant now) {
@@ -373,6 +439,12 @@ public class ShopOrder {
     public String getTrackingUrl() { return trackingUrl; }
     public Instant getEstimatedDeliveryAt() { return estimatedDeliveryAt; }
     public Instant getDeliveredAt() { return deliveredAt; }
+    public int getDeliveryFailureCount() { return deliveryFailureCount; }
+    public String getDeliveryFailureReason() { return deliveryFailureReason; }
+    public Instant getDeliveryFailedAt() { return deliveryFailedAt; }
+    public String getReturnToShopReason() { return returnToShopReason; }
+    public Instant getReturnToShopStartedAt() { return returnToShopStartedAt; }
+    public Instant getReturnedToShopAt() { return returnedToShopAt; }
     public Instant getExpiresAt() { return expiresAt; }
     public String getReturnStatus() { return returnStatus; }
     public String getReturnReason() { return returnReason; }

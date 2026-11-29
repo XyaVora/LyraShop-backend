@@ -4,7 +4,7 @@ Spring Boot REST API for the LyraShop e-commerce platform.
 
 ## Requirements
 
-- Java 25
+- Java 21
 - Docker with a running Linux container engine
 
 Gradle is provided through the repository wrapper.
@@ -49,6 +49,8 @@ Ambiguous paths (trailing slash, matrix parameters) are still rejected by the Ng
 
 ## Run locally
 
+Gradle, Maven, CI, and both Docker stages use Java 21.
+
 The recommended development setup runs MySQL in Docker and the API on the
 host. Flyway owns this database: do not import any SQL snapshot into it.
 
@@ -80,7 +82,7 @@ chmod +x scripts/local-up.sh scripts/local-down.sh
 
 The script starts MySQL on `127.0.0.1:3307` (container port `3306`), then runs
 the API with the `dev` profile. On an empty database, Flyway creates
-`flyway_schema_history`, applies V1-V41, and loads the sample catalog.
+`flyway_schema_history`, applies V1-V49, and loads the sample catalog.
 
 - API: `http://127.0.0.1:8080`
 - Readiness: `http://127.0.0.1:8081/actuator/health/readiness`
@@ -130,14 +132,14 @@ The `dev` profile is for this machine only. Production still uses `compose.yaml`
   not require separate employee accounts or employee permissions.
 - Customer accounts can browse products, manage cart and wishlist, place COD
   orders, track orders, review completed purchases, and submit return requests.
-- VNPay is shown only when valid VNPay credentials are configured. Without
-  those credentials, COD remains the supported checkout method.
+- SePay QR is shown when bank code, account number, and account name are configured.
+  COD remains available.
 - Refund actions in the admin UI record a refund that has already been sent
   through the real payment channel; they do not transfer money.
 - The storefront terms and privacy pages are marked as internal-testing
   documents and must receive legal review before public launch.
 
-Before public launch, configure and verify TLS/DNS, production SMTP, VNPay and
+Before public launch, configure and verify TLS/DNS, production SMTP, SePay and
 automated refund reconciliation, a shipping carrier, e-invoices/tax handling,
 database backups and restore drills, monitoring/alerts, and final legal/privacy
 content. Do not expose the Vite development servers or the default local admin
@@ -155,7 +157,7 @@ cannot be demoted.
 The SQL exports are for inspection or review in a separate MySQL database.
 They are not the normal way to initialize the backend database.
 
-- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V41
+- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V49
   structure. They are destructive: each run drops and recreates
   `lyrashop_db`.
 - `database/02_seed_data.sql` loads the sample users, catalog, orders,
@@ -176,7 +178,7 @@ If the backend must intentionally use a database imported through Workbench,
 run both files first, then establish Flyway history once:
 
 ```powershell
-.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=41"
+.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=49"
 ```
 
 After the baseline succeeds, use the normal command:
@@ -186,7 +188,7 @@ After the baseline succeeds, use the normal command:
 ```
 
 Never baseline a schema-only import before loading `02_seed_data.sql`.
-Baselining tells Flyway to skip V1-V41, including their seed operations; the
+Baselining tells Flyway to skip V1-V49, including their seed operations; the
 result is an empty catalog and missing sample accounts.
 
 Check an imported database with:
@@ -208,7 +210,7 @@ applies `src/main/resources/db/migration` there automatically.
 
 - `Found non-empty schema ... but no schema history table`: either recreate an
   empty database and let Flyway migrate it, or baseline only after a complete
-  V41 Workbench schema-and-seed import.
+  V49 Workbench schema-and-seed import.
 - `Duplicate column name`: an old or partial schema is being reused. Do not
   continue individual `ALTER TABLE` statements; use the current destructive
   snapshot for an inspection database, or reset the Flyway-managed local
@@ -217,7 +219,7 @@ applies `src/main/resources/db/migration` there automatically.
   load `database/02_seed_data.sql` into an intentionally baselined Workbench
   database.
 - `Brand settings are not configured`: V28 repairs the required singleton on
-  Flyway-managed databases. A database snapshot baselined at V41 must have the
+  Flyway-managed databases. A database snapshot baselined at V49 must have the
   seed file loaded before baseline.
 
 ## Authentication API
@@ -233,12 +235,139 @@ applies `src/main/resources/db/migration` there automatically.
 - `GET /api/v1/me` returns the signed-in account. `PUT /api/v1/me` updates
   `fullName` and `phone`. Email cannot be changed.
 
-COD orders stay unpaid until delivered. `VNPAY` is accepted when
-`VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`, and `VNPAY_RETURN_URL` are set; the
-create-order response then includes `paymentUrl`. VNPay calls
-`GET /api/v1/payments/vnpay/ipn`. Configure `VNPAY_RETURN_URL` to the
-storefront route `/payment/vnpay/return`; that page forwards the signed query
-parameters to `GET /api/v1/payments/vnpay/return` for server-side verification.
+COD orders stay unpaid until delivered. `SEPAY` QR checkout requires only
+`SEPAY_BANK_CODE`, `SEPAY_ACCOUNT_NUMBER`, and `SEPAY_ACCOUNT_NAME`. After the
+customer places an order, the storefront shows a QR with the exact order amount
+and a unique payment code. With no webhook, the order stays unpaid until an
+admin checks the incoming bank transfer and clicks "Xác nhận đã nhận tiền SePay"
+in the admin order detail. Unpaid SePay orders reserve stock for 30 minutes by
+default, including orders awaiting a manual bank check. Set
+`ORDER_SEPAY_PAYMENT_TTL` to change this window. The QR response exposes
+`expiresAt` for the countdown. The expiration job runs once a minute, cancels
+overdue unpaid orders, and restores stock, voucher usage, and spent loyalty
+coins once. A QR display alone does not prove payment.
+
+Once a payment is confirmed, its deadline is removed; fulfillment delays do not
+automatically cancel a paid order. After the deadline, manual confirmation is
+rejected even before the expiration job runs. Late webhooks are retained for
+reconciliation and never revive an expired/cancelled order. API polling also
+checks unpaid SePay orders cancelled in the last 24 hours for late transfers;
+after that window, review bank records or use webhook delivery for reconciliation.
+V47 gives existing pending unpaid SePay orders without a deadline a one-time
+30-minute grace period from migration time and removes stale deadlines on paid
+SePay orders. It does not cancel or restore stock inside the migration.
+For local development, add the three bank values to `.env` and start the API
+with `scripts/local-up.ps1` (or `scripts/local-up.sh`); these scripts load the
+SePay settings. No HTTPS URL or webhook secret is needed for this manual flow.
+
+Optional automatic confirmation requires `SEPAY_WEBHOOK_SECRET`. Use a SePay
+Test Mode bank account and webhook secret for testing. Configure SePay's
+payment-code extraction with prefix
+`LYRA` and a 16-character alphanumeric suffix. Set its webhook URL to
+`https://<api-host>/api/v1/payments/sepay/webhook` and enable HMAC-SHA256
+signatures. The order response contains `sepay.qrUrl`, the bank details,
+amount, unique payment code, and deadline. The storefront displays these at
+`/payment/sepay/{orderId}` and polls the order status. With a configured webhook,
+only a signed incoming
+webhook matching code, bank account, amount, and payable order marks it paid.
+Duplicate transaction IDs are ignored. Mismatches and late payments appear in
+`GET /api/v1/admin/payments/sepay/reconciliation` for manual review. No SePay
+API token is needed for this QR and webhook integration.
+If SePay leaves the webhook `code` empty or truncates it, the backend can extract the exact
+`LYRA` payment code from `content`; SePay payment-code recognition should still
+be enabled when webhook filters depend on the code.
+
+For a quick local checkout test without opening the SePay dashboard, create a
+new SePay order and copy its payment code and exact amount from the QR page.
+With the backend running and `SEPAY_WEBHOOK_SECRET` set in its `.env`, run:
+
+```powershell
+.\scripts\simulate-sepay-payment.ps1
+```
+
+PowerShell prompts for `PaymentCode` and `Amount`; enter the **new order's**
+values (amount in VND without separators). The script
+reads the configured receiving account and webhook secret from `.env`, signs a
+test webhook, and sends it only to `http://127.0.0.1:8080` by default. The QR
+page should show confirmation on its next status poll (within about 10 seconds).
+This exercises the local webhook and UI flow; it does not create a SePay Test
+Mode transaction or test SePay's delivery, filters, or public tunnel. Use the
+SePay Test Mode simulator for that end-to-end check. Do not run this against
+real customer orders.
+
+As a fallback when webhook delivery is missed, the backend can poll SePay API
+v2 for pending payment codes. Add `SEPAY_API_TOKEN` and set `SEPAY_API_MODE` to
+`sandbox` for a Test Mode token or `live` for a production token. The token is
+only used server-side. The poller checks incoming transaction code or memo,
+receiving account, exact amount, transaction time, and pending order state
+before marking an order paid. It processes up to ten pending orders per 30
+seconds and retries on later runs if the API is unavailable. API v2 sandbox
+and live tokens are separate. No public webhook URL is needed for polling.
+The storefront still refreshes order status every ten seconds.
+
+### Admin SePay reconciliation
+
+In `LyraShop-admin`, open **Đối soát SePay** at `/payments/sepay`. The page
+shows open cases and immutable resolution history. It previews the selected
+order before payment matching, requires a bank reference for an external refund,
+and asks for confirmation before saving. This page is restricted to ADMIN.
+
+All reconciliation routes require an ADMIN bearer token:
+
+- `GET /api/v1/admin/payments/sepay/reconciliation` lists up to 200 unresolved cases.
+  Transaction IDs are strings so numeric webhook IDs retain all digits in browsers.
+- `POST /api/v1/admin/payments/sepay/reconciliation/{source}/{transactionId}/resolve`
+  closes one case. `source` is `WEBHOOK` (positive numeric transaction ID) or
+  `API` (UUID transaction ID).
+- `GET /api/v1/admin/payments/sepay/reconciliation/resolved` lists the latest
+  200 resolutions, including the admin, timestamp, linked order, note, and reference.
+
+Resolution requests contain `action`, a required `note` (up to 1000 characters),
+and an optional `reference` (up to 100 characters):
+
+- `CONFIRM_PAYMENT`: applies a verified incoming transfer to an unpaid, pending
+  SePay order. Supply `orderId` when the payment code was not recognized. A
+  transaction already linked to an order cannot be moved to another one. The
+  amount and receiving account must exactly match the saved payment request;
+  expired/cancelled/paid orders, outgoing transfers, and invalid transaction
+  times cannot be overridden.
+- `REFUND_RECORDED`: records that an unapplied transfer has already been refunded
+  outside the system. A bank `reference` is required. This action does not send
+  money or create an order refund; use the order refund route for money already
+  applied to an order.
+- `DISMISS`: closes a duplicate, unrelated, or otherwise reviewed case with a note.
+
+For `REFUND_RECORDED` and `DISMISS`, omit `orderId`; the original order link is
+retained. Original transaction amounts and mismatch reasons remain available
+in the transaction tables. Resolutions are immutable. Retrying the same action,
+order, note, and reference returns the original result; changing a closed case
+returns `409`. Concurrent processing is serialized with payment callbacks.
+
+Example for a transfer with an unrecognized code:
+
+```json
+{
+  "action": "CONFIRM_PAYMENT",
+  "orderId": "<order UUID>",
+  "note": "Verified the incoming transfer against the bank statement"
+}
+```
+
+For a local Test Mode run without a public domain, start the backend with
+`scripts/local-up.ps1`, then run
+`cloudflared tunnel --url http://127.0.0.1:8080`. Copy the **actual**
+`https://*.trycloudflare.com`
+hostname printed by cloudflared and append
+`/api/v1/payments/sepay/webhook` in the SePay dashboard. A placeholder URL is
+not a valid webhook URL. Check `https://<actual-host>/api/v1/payments/sepay/status`
+first; it should return JSON. Keep both processes running during the test.
+On Docker Desktop, the cloudflared client can run without installing it on
+Windows: `docker run --rm cloudflare/cloudflared:latest tunnel --url http://host.docker.internal:8080`.
+This temporarily exposes the dev backend;
+use test data and replace the default local admin credentials first.
+The Docker Compose edge restricts the HTTP Host header to `API_SERVER_NAME`,
+so use the direct local backend for a quick tunnel unless the tunnel is
+configured to send that origin Host header.
 
 Product images still accept an https URL. Admins can also `POST` multipart
 field `file` to `/api/v1/admin/products/{id}/images` (JPEG, PNG, or WebP, up
@@ -259,6 +388,98 @@ from the login response header in memory and send it on refresh and logout.
 After a page reload, call `GET /api/v1/auth/csrf` with credentials enabled to
 obtain the header again before refreshing. The CSRF cookie is also host-only,
 `HttpOnly`, `Secure`, and `SameSite=Strict`; frontend code does not read it.
+
+## Failed deliveries and shipment returns
+
+In the admin order detail, **Xử lý giao hàng** supports four explicit actions.
+All routes below are `POST /api/v1/admin/orders/{id}/delivery/{action}` with
+an ADMIN bearer token and JSON `{"reason":"..."}` (required, 1–400 characters):
+
+| Action | Required state | Result |
+| --- | --- | --- |
+| `fail` | `SHIPPING` | `DELIVERY_FAILED`; records the failure reason, time, and failure count |
+| `retry` | `DELIVERY_FAILED` | `SHIPPING`; records a new delivery attempt |
+| `return-to-shop` | `DELIVERY_FAILED` | `RETURNING_TO_SHOP`; records the return reason and start time |
+| `receive-return` | `RETURNING_TO_SHOP` | `RETURNED_TO_SHOP`; records physical warehouse receipt |
+
+Reporting failure, retrying, or starting a return does not release stock or
+change payment status. Confirm warehouse receipt only after receiving and
+checking the whole shipment. Receipt restores its inventory, releases voucher
+usage, and returns spent loyalty coins once. Duplicate or out-of-order actions
+return `409`; concurrent receipts cannot restore stock twice. Generic status
+updates cannot bypass these actions, and customers cannot confirm receipt while
+an order is failed or returning to the shop.
+
+An unsuccessful COD shipment stays unpaid and earns no delivery loyalty coins.
+If delivery succeeds after a retry, the normal COD collection and loyalty flow
+applies. A paid SePay shipment remains paid after warehouse return until an
+external refund is recorded through the existing order refund endpoint. Partial
+refunds are supported up to the remaining order total. This does not transfer
+money. Customer return requests after successful delivery remain a separate flow.
+
+Warehouse-returned orders are excluded from revenue, best sellers, and membership
+spend. Dashboard counts and admin notifications include delivery problems and
+paid warehouse returns awaiting a refund. The storefront shows delivery failure,
+return progress, and the outstanding refund rather than asking for payment again.
+V48 adds the delivery fields and allowed states without changing existing orders.
+
+## Transactional order emails
+
+Order emails are enabled by default and use the existing SMTP outbox. Configure:
+
+```dotenv
+ORDER_EMAIL_ENABLED=true
+ORDER_EMAIL_FRONTEND_URL=https://shop.example.com
+ORDER_EMAIL_FROM=orders@example.com
+```
+
+`ORDER_EMAIL_FRONTEND_URL` is the storefront base URL, without a query string,
+fragment, or credentials. Each email links to `/orders/{id}`; the customer still
+needs to sign in to the account that placed the order. Configure `MAIL_HOST`,
+`MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_SMTP_AUTH`, and `MAIL_STARTTLS`
+for the SMTP service. The sender must be accepted by that service. Local defaults
+point to SMTP on port 1025 and storefront port 3000. Compose forwards these values.
+`MAIL_CONNECTION_TIMEOUT`, `MAIL_READ_TIMEOUT`, and `MAIL_WRITE_TIMEOUT` are in
+milliseconds and default to 5000.
+
+Customers receive Vietnamese emails for order placement, seller confirmation,
+preparation, shipment, delivery, cancellation/expiration, SePay payment receipt,
+updated waybills, failed/retried delivery, shipment return, customer return
+requests and decisions, warehouse receipt, and recorded refunds. Refund messages
+include the recorded amount/reference and cumulative refund total; returning a
+paid shipment does not claim that its payment has already been refunded. COD
+placement does not ask for online payment. Shipping address and phone fields,
+payment credentials, and authentication tokens are not copied into these emails.
+
+The order change, tracking event, and queued email commit together. A rolled-back
+change creates no notification. Each tracking event has one immutable outbox
+entry; idempotent checkout/payment retries and identical waybill updates do not
+create another email. A cancelled and resubmitted return request is a new event
+and produces a new email. Free-form tracking scans entered by an admin do not
+generate lifecycle emails.
+
+The worker sends up to 50 due emails every 30 seconds by default. SMTP failures
+retry after 2, 4, 6, and 8 minutes, then remain `FAILED` after the fifth failed
+attempt. Concurrent workers lock the same email and respect its retry time.
+SMTP is not called from checkout or payment transactions, so SMTP downtime does
+not undo a committed order. The queue is deduplicated per event; SMTP delivery
+can still repeat if a server accepts an email but its acknowledgement is lost
+before the sent state commits.
+
+Inspect delivery metadata without reading message bodies:
+
+```sql
+SELECT id, event_key, recipient, subject, status, attempts, next_attempt_at, sent_at
+FROM email_outbox
+WHERE event_key LIKE 'order:%'
+ORDER BY id DESC
+LIMIT 100;
+```
+
+Set `ORDER_EMAIL_ENABLED=false` to stop creating new order emails. Existing queued
+emails, authentication emails, and newsletter confirmations are unaffected.
+V49 adds the unique nullable `event_key` column. Existing emails are preserved;
+historical order events are not backfilled or sent again.
 
 ## Run with Docker Compose
 
@@ -308,6 +529,28 @@ stored in the backend container environment. The default access-token lifetime
 is 15 minutes and may only be configured between 15 and 30 minutes.
 Refresh-token families have a fixed seven-day lifetime by default, configured
 with `REFRESH_TOKEN_TTL`. Rotation does not extend that absolute expiry.
+
+### Email in Docker Compose
+
+Compose forwards the `MAIL_*`, `EMAIL_VERIFICATION_*`, `PASSWORD_RESET_*`,
+and `NEWSLETTER_*` values from `.env` to the backend. To enable verification,
+set `EMAIL_VERIFICATION_REQUIRED=true` and configure an SMTP host and port
+reachable from inside the backend container. `localhost` refers to that
+container, not the Docker host. Set `MAIL_USERNAME`, `MAIL_PASSWORD`,
+`MAIL_SMTP_AUTH`, and `MAIL_STARTTLS` to match the SMTP provider.
+
+Set `EMAIL_VERIFICATION_FRONTEND_URL` and `PASSWORD_RESET_FRONTEND_URL` to the
+storefront authentication page, and `NEWSLETTER_FRONTEND_URL` to its landing
+page. Replace the `.local` sender addresses with addresses authorized by the
+SMTP provider. The defaults in `.env.example` are for local development; they
+will generate unusable links in a public deployment.
+
+After changing these values, recreate the backend container and register a new
+customer to verify delivery and the email-confirmation flow. Password reset and
+newsletter messages use the same SMTP configuration. Keep SMTP credentials out
+of committed files; Compose passes `MAIL_PASSWORD` as a container environment
+variable, so use a deployment secret mechanism before exposing this stack
+publicly.
 
 This Compose file closes direct host-port access to the backend and database,
 but it is not the complete public production deployment. Keep the loopback

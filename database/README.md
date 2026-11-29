@@ -1,7 +1,7 @@
 # LyraShop database snapshot
 
 This directory is the review/import snapshot derived from the backend's
-Flyway migrations V1-V41. Flyway migrations remain the source of truth for the
+Flyway migrations V1-V49. Flyway migrations remain the source of truth for the
 running application.
 
 ## Files
@@ -21,8 +21,8 @@ disposable inspection database; do not run them against the local Docker
 database managed by Flyway.
 
 Do not baseline a schema-only import. Load `02_seed_data.sql` first, then use
-baseline version 41 only when the backend intentionally points at this
-Workbench database. Otherwise the V1-V41 data migrations are skipped and the
+baseline version 49 only when the backend intentionally points at this
+Workbench database. Otherwise the V1-V49 data migrations are skipped and the
 catalog remains empty.
 
 Regenerate all snapshots after adding a migration:
@@ -33,14 +33,32 @@ Regenerate all snapshots after adding a migration:
 
 ## Current inventory
 
-The final schema contains 37 application tables:
+The final schema contains 41 application tables:
+
+Flyway V45 removes the VNPay gateway table and deletes all VNPay orders,
+dependent transaction records, saved VNPay payment tokens, and related admin
+audit entries. It restores stock reserved by pending orders and reverses the
+removed orders' net loyalty effect. Back up the database before applying V45;
+these deletions cannot be recovered from the migration.
+
+V47 gives existing pending unpaid SePay orders without a deadline a 30-minute
+grace period from migration time, and clears stale deadlines from paid SePay
+orders. The migration does not cancel orders or adjust stock; the normal
+expiration job releases unpaid reservations after their deadline.
+
+V48 adds failed-delivery and shipment-return states plus their reasons, times,
+and failure counter on `orders`. Existing rows receive a zero failure count;
+the migration does not move stock or change payment status.
+
+V49 adds a unique nullable event key to `email_outbox` for transactional order
+notifications. It preserves existing rows and does not enqueue historical events.
 
 | Area | Tables |
 | --- | --- |
 | Identity and security | `users`, `refresh_sessions`, `password_reset_tokens`, `email_verification_tokens` |
 | Catalog | `categories`, `products`, `product_variants`, `product_images`, `reviews` |
 | Cart and wishlist | `carts`, `cart_items`, `wishlist_items`, `wishlist_shares` |
-| Orders and fulfillment | `orders`, `order_items`, `tracking_events`, `customer_return_requests`, `customer_return_items`, `customer_return_evidence`, `return_evidence_uploads`, `order_refunds` |
+| Orders and fulfillment | `orders`, `order_items`, `tracking_events`, `customer_return_requests`, `customer_return_items`, `customer_return_evidence`, `return_evidence_uploads`, `order_refunds`, `sepay_payment_requests`, `sepay_webhook_transactions`, `sepay_api_transactions`, `sepay_reconciliation_resolutions` |
 | Promotions | `promotions`, `promotion_products`, `vouchers`, `voucher_redemptions` |
 | Customer profile | `shipping_addresses`, `payment_methods`, `search_history`, `newsletter_subscriptions`, `loyalty_accounts`, `loyalty_transactions`, `customer_support_notes` |
 | Operations and content | `email_outbox`, `brand_settings`, `inventory_adjustments`, `admin_audit_logs`, `admin_notification_reads` |
@@ -74,5 +92,5 @@ filled by normal application activity.
 - Seeded orders receive the correct `subtotal_amount`, matching the V13
   backfill.
 - Pending seeded orders receive `expires_at`, matching the V22 backfill.
-- All V9-V41 tables, columns, constraints, indexes, and required settings
+- All V9-V49 tables, columns, constraints, indexes, and required settings
   missing from the old V1-V8 snapshot are included.

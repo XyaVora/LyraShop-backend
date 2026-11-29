@@ -28,6 +28,22 @@ if ($LASTEXITCODE -ne 0) {
 $env:SPRING_PROFILES_ACTIVE = "dev"
 $env:DB_PASSWORD = "lyrashop_local"
 
+# Only import SePay settings from the local .env file. Do not print secrets.
+$localEnv = Join-Path $repoRoot '.env'
+if (Test-Path -LiteralPath $localEnv) {
+    foreach ($line in [System.IO.File]::ReadAllLines($localEnv)) {
+        if ($line -match '^\s*(SEPAY_BANK_CODE|SEPAY_ACCOUNT_NUMBER|SEPAY_ACCOUNT_NAME|SEPAY_WEBHOOK_SECRET|SEPAY_API_TOKEN|SEPAY_API_MODE)\s*=(.*)$') {
+            $name = $matches[1]
+            $value = $matches[2].Trim()
+            if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or
+                    ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            [System.Environment]::SetEnvironmentVariable($name, $value, 'Process')
+        }
+    }
+}
+
 Write-Host "MySQL is up. Starting Spring Boot on http://127.0.0.1:8080 ..."
 Write-Host "Health: http://127.0.0.1:8081/actuator/health"
 Write-Host "Stop MySQL later with: .\scripts\local-down.ps1"

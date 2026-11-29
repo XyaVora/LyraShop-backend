@@ -64,7 +64,10 @@ public class DashboardService {
                         counts.get(OrderStatus.PROCESSING),
                         counts.get(OrderStatus.SHIPPING),
                         counts.get(OrderStatus.DELIVERED),
-                        counts.get(OrderStatus.CANCELLED)
+                        counts.get(OrderStatus.CANCELLED),
+                        counts.get(OrderStatus.DELIVERY_FAILED),
+                        counts.get(OrderStatus.RETURNING_TO_SHOP),
+                        counts.get(OrderStatus.RETURNED_TO_SHOP)
                 ),
                 bestSellers
         );

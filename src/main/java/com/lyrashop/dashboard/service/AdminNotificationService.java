@@ -51,17 +51,25 @@ public class AdminNotificationService {
     private static String key(ShopOrder order) {
         return "REQUESTED".equals(order.getReturnStatus())
                 ? "RETURN:" + order.getId() + ":REQUESTED"
-                : "ORDER:" + order.getId() + ":" + order.getStatus().name();
+                : "ORDER:" + order.getId() + ":" + order.getStatus().name()
+                        + (order.getDeliveryFailureCount() > 0 ? ":" + order.getDeliveryFailureCount() : "");
     }
 
     private static AdminNotificationResponse response(ShopOrder order, boolean read) {
         boolean returned = "REQUESTED".equals(order.getReturnStatus());
+        String title = returned ? "Yêu cầu trả hàng" : switch (order.getStatus()) {
+            case DELIVERY_FAILED -> "Giao hàng thất bại";
+            case RETURNING_TO_SHOP -> "Hàng đang hoàn về shop";
+            case RETURNED_TO_SHOP -> "Đơn hoàn về cần hoàn tiền";
+            default -> "Đơn hàng cần xử lý";
+        };
         return new AdminNotificationResponse(
                 key(order), returned ? "RETURN_REQUEST" : "ORDER",
-                returned ? "Yêu cầu trả hàng" : "Đơn hàng cần xử lý",
+                title,
                 "#" + order.getId().toString().substring(0, 8).toUpperCase() + " · " + order.getShippingPhone(),
                 "/orders/" + order.getId(),
-                returned && order.getReturnRequestedAt() != null ? order.getReturnRequestedAt() : order.getCreatedAt(),
+                returned && order.getReturnRequestedAt() != null ? order.getReturnRequestedAt()
+                        : order.getDeliveryFailureCount() > 0 ? order.getUpdatedAt() : order.getCreatedAt(),
                 read);
     }
 }

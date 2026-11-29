@@ -30,7 +30,11 @@ public interface ShopOrderRepository extends JpaRepository<ShopOrder, UUID>, Jpa
                or shopOrder.status in (
                     com.lyrashop.order.entity.OrderStatus.PENDING,
                     com.lyrashop.order.entity.OrderStatus.CONFIRMED,
-                    com.lyrashop.order.entity.OrderStatus.PROCESSING)
+                    com.lyrashop.order.entity.OrderStatus.PROCESSING,
+                    com.lyrashop.order.entity.OrderStatus.DELIVERY_FAILED,
+                    com.lyrashop.order.entity.OrderStatus.RETURNING_TO_SHOP)
+               or (shopOrder.status = com.lyrashop.order.entity.OrderStatus.RETURNED_TO_SHOP
+                   and shopOrder.paymentStatus = com.lyrashop.order.entity.PaymentStatus.PAID)
             order by shopOrder.updatedAt desc, shopOrder.id desc
             """)
     List<ShopOrder> findActionableForAdmin(Pageable pageable);
@@ -47,7 +51,13 @@ public interface ShopOrderRepository extends JpaRepository<ShopOrder, UUID>, Jpa
 
     Optional<ShopOrder> findByUserIdAndIdempotencyKey(UUID userId, String idempotencyKey);
 
-    @Query("select o.id from ShopOrder o where o.status = com.lyrashop.order.entity.OrderStatus.PENDING and o.expiresAt <= :now order by o.expiresAt, o.id")
+    @Query("""
+            select o.id from ShopOrder o
+            where o.status = com.lyrashop.order.entity.OrderStatus.PENDING
+              and o.paymentStatus = com.lyrashop.order.entity.PaymentStatus.UNPAID
+              and o.expiresAt <= :now
+            order by o.expiresAt, o.id
+            """)
     List<UUID> findExpiredPendingIds(@Param("now") java.time.Instant now, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -72,17 +82,19 @@ public interface ShopOrderRepository extends JpaRepository<ShopOrder, UUID>, Jpa
             select coalesce(sum(shopOrder.totalAmount - shopOrder.refundedAmount), 0)
             from ShopOrder shopOrder
             where shopOrder.paymentStatus = com.lyrashop.order.entity.PaymentStatus.PAID
-              and shopOrder.status <> com.lyrashop.order.entity.OrderStatus.CANCELLED
+              and shopOrder.status not in (com.lyrashop.order.entity.OrderStatus.CANCELLED,
+                  com.lyrashop.order.entity.OrderStatus.RETURNED_TO_SHOP)
             """)
     BigDecimal sumPaidTotal();
-    @Query("select coalesce(sum(o.totalAmount - o.refundedAmount),0) from ShopOrder o where o.userId=:userId and o.paymentStatus=com.lyrashop.order.entity.PaymentStatus.PAID and o.status<>com.lyrashop.order.entity.OrderStatus.CANCELLED")
+    @Query("select coalesce(sum(o.totalAmount - o.refundedAmount),0) from ShopOrder o where o.userId=:userId and o.paymentStatus=com.lyrashop.order.entity.PaymentStatus.PAID and o.status not in (com.lyrashop.order.entity.OrderStatus.CANCELLED, com.lyrashop.order.entity.OrderStatus.RETURNED_TO_SHOP)")
     BigDecimal sumPaidTotalByUserId(@Param("userId") UUID userId);
 
     @Query("""
             select count(shopOrder)
             from ShopOrder shopOrder
             where shopOrder.paymentStatus = com.lyrashop.order.entity.PaymentStatus.PAID
-              and shopOrder.status <> com.lyrashop.order.entity.OrderStatus.CANCELLED
+              and shopOrder.status not in (com.lyrashop.order.entity.OrderStatus.CANCELLED,
+                  com.lyrashop.order.entity.OrderStatus.RETURNED_TO_SHOP)
             """)
     long countPaid();
 
@@ -101,7 +113,8 @@ public interface ShopOrderRepository extends JpaRepository<ShopOrder, UUID>, Jpa
             from ShopOrder shopOrder
             join shopOrder.items item
             where shopOrder.paymentStatus = com.lyrashop.order.entity.PaymentStatus.PAID
-              and shopOrder.status <> com.lyrashop.order.entity.OrderStatus.CANCELLED
+              and shopOrder.status not in (com.lyrashop.order.entity.OrderStatus.CANCELLED,
+                  com.lyrashop.order.entity.OrderStatus.RETURNED_TO_SHOP)
             group by item.productId
             order by sum(item.quantity) desc, sum(item.subtotal) desc, item.productId asc
             """)

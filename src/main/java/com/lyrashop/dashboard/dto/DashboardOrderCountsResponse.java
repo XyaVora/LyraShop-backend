@@ -7,6 +7,9 @@ public record DashboardOrderCountsResponse(
         long processing,
         long shipping,
         long delivered,
-        long cancelled
+        long cancelled,
+        long deliveryFailed,
+        long returningToShop,
+        long returnedToShop
 ) {
 }

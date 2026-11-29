@@ -43,12 +43,13 @@ import com.lyrashop.user.entity.UserRole;
         CorsProperties.class,
         AuthProtectionProperties.class,
         BootstrapAdminProperties.class,
-        VnpayProperties.class,
+        SepayProperties.class,
         UploadProperties.class
         ,PasswordResetProperties.class,
         EmailVerificationProperties.class,
         NewsletterProperties.class,
-        OrderProperties.class
+        OrderProperties.class,
+        OrderNotificationProperties.class
 })
 public class SecurityConfig {
 
@@ -136,9 +137,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/me", "/api/v1/me/**")
                         .hasAnyRole(UserRole.CUSTOMER.name(), UserRole.ADMIN.name())
                         .requestMatchers("/api/v1/newsletter/subscriptions", "/api/v1/newsletter/subscriptions/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/payments/vnpay/ipn", "/api/v1/payments/vnpay/return",
-                                "/api/v1/payments/vnpay/status")
-                        .permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/payments/sepay/status").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/payments/sepay/webhook").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/products/{productId}/reviews")
                         .hasAnyRole(UserRole.CUSTOMER.name(), UserRole.ADMIN.name())
                         .anyRequest().denyAll()

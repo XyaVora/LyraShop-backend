@@ -31,6 +31,8 @@ import com.lyrashop.common.dto.PageResponse;
 import com.lyrashop.common.web.AdminPageable;
 import com.lyrashop.order.entity.OrderStatus;
 import com.lyrashop.order.entity.PaymentStatus;
+import com.lyrashop.order.entity.DeliveryAction;
+import com.lyrashop.order.dto.DeliveryActionRequest;
 
 import jakarta.validation.Valid;
 
@@ -84,11 +86,45 @@ public class AdminOrderController {
         return orderService.updateStatus(orderId(id), request.status());
     }
 
+    @PreAuthorize("hasAnyRole('ADMIN','ORDER_MANAGER')")
+    @PostMapping(path = "/{id}/sepay/confirm-payment", produces = MediaType.APPLICATION_JSON_VALUE)
+    public OrderResponse confirmSepayPayment(@PathVariable String id) {
+        return orderService.confirmSepayPayment(orderId(id));
+    }
+
     @PreAuthorize("hasAnyRole('ADMIN','ORDER_MANAGER','SUPPORT')")
     @PutMapping(path = "/{id}/cancel", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     public OrderResponse cancel(@PathVariable String id, @Valid @RequestBody CancelOrderRequest request) {
         return orderService.cancelForAdmin(orderId(id), request.reason());
+    }
+
+    @PreAuthorize("hasAnyRole('ADMIN','ORDER_MANAGER')")
+    @PostMapping(path = "/{id}/delivery/fail", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public OrderResponse deliveryFailed(@PathVariable String id, @Valid @RequestBody DeliveryActionRequest request) {
+        return orderService.updateDelivery(orderId(id), DeliveryAction.FAIL, request.reason());
+    }
+
+    @PreAuthorize("hasAnyRole('ADMIN','ORDER_MANAGER')")
+    @PostMapping(path = "/{id}/delivery/retry", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public OrderResponse retryDelivery(@PathVariable String id, @Valid @RequestBody DeliveryActionRequest request) {
+        return orderService.updateDelivery(orderId(id), DeliveryAction.RETRY, request.reason());
+    }
+
+    @PreAuthorize("hasAnyRole('ADMIN','ORDER_MANAGER')")
+    @PostMapping(path = "/{id}/delivery/return-to-shop", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public OrderResponse returnToShop(@PathVariable String id, @Valid @RequestBody DeliveryActionRequest request) {
+        return orderService.updateDelivery(orderId(id), DeliveryAction.RETURN_TO_SHOP, request.reason());
+    }
+
+    @PreAuthorize("hasAnyRole('ADMIN','ORDER_MANAGER')")
+    @PostMapping(path = "/{id}/delivery/receive-return", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public OrderResponse receiveDeliveryReturn(@PathVariable String id, @Valid @RequestBody DeliveryActionRequest request) {
+        return orderService.updateDelivery(orderId(id), DeliveryAction.RECEIVE_RETURN, request.reason());
     }
 
     @PreAuthorize("hasAnyRole('ADMIN','ORDER_MANAGER','SUPPORT')")

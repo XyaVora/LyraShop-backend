@@ -141,7 +141,15 @@ foreach ($file in $migrationFiles) {
 
     foreach ($rawStatement in $statements) {
         $statement = Normalize-Statement $rawStatement
-        if ($statement -match '(?is)^(CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX)\b') {
+        # Fresh inspection databases have no legacy VNPay rows to clean up.
+        if ($version -eq 45) { continue }
+        if ($statement -match '(?is)^(CREATE\s+TABLE|DROP\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX)\b') {
+            # The inspection snapshot represents the final schema, omitting
+            # historical VNPay DDL that V45 removes again.
+            if ($version -in @(9, 42)) { continue }
+            if ($version -eq 43) {
+                $statement = $statement -replace "'COD', 'VNPAY', 'SEPAY'", "'COD', 'SEPAY'"
+            }
             $schemaStatements.Add($statement)
             continue
         }
@@ -168,6 +176,7 @@ foreach ($file in $migrationFiles) {
             continue
         }
         if ($statement -match '(?is)^UPDATE\b') {
+            if ($version -eq 22) { continue }
             $dataStatements.Add($statement)
         }
     }
@@ -185,11 +194,10 @@ WHERE subtotal_amount = 0;
     @'
 UPDATE orders
 SET expires_at = CASE
-    WHEN payment_method = 'VNPAY' AND payment_status = 'UNPAID'
-        THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
+    WHEN payment_method = 'SEPAY' THEN DATE_ADD(created_at, INTERVAL 30 MINUTE)
     ELSE DATE_ADD(created_at, INTERVAL 24 HOUR)
 END
-WHERE status = 'PENDING' AND expires_at IS NULL;
+WHERE status = 'PENDING' AND payment_status = 'UNPAID' AND expires_at IS NULL;
 '@
 )
 

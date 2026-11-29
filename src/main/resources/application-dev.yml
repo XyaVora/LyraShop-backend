@@ -5,10 +5,10 @@ spring:
     username: ${DB_USERNAME:lyrashop}
     password: ${DB_PASSWORD:lyrashop_local}
   flyway:
-    # lyrashop_schema.sql is a V1-V41 snapshot and intentionally has no history table.
-    # Empty databases still run every migration; imported snapshots start at V41.
-    baseline-on-migrate: ${FLYWAY_BASELINE_ON_MIGRATE:true}
-    baseline-version: ${FLYWAY_BASELINE_VERSION:41}
+    # Baseline imported snapshots explicitly, only after their schema and seed data are loaded.
+    # Empty databases still run every migration; the current inspection snapshot is V49.
+    baseline-on-migrate: ${FLYWAY_BASELINE_ON_MIGRATE:false}
+    baseline-version: ${FLYWAY_BASELINE_VERSION:49}
 
 app:
   uploads:

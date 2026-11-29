@@ -1,4 +1,4 @@
-FROM eclipse-temurin:25-jdk-alpine@sha256:3852a237086a660157560241b45ba32a547adcd93fadccaea108438bd523e053 AS build
+FROM eclipse-temurin:21-jdk-alpine@sha256:c07bb82e004a166b5d3d63b84ad70e2e822f228505e2e0c0b8dfdc2890d22f13 AS build
 
 WORKDIR /workspace
 
@@ -11,7 +11,7 @@ RUN ./gradlew --no-daemon bootJar -x test \
     && test -f build/libs/app.jar \
     && cp build/libs/app.jar /workspace/app.jar
 
-FROM eclipse-temurin:25-jre-alpine@sha256:cdd967aa55f1d0175ebe57245e4450292e6e6dd185dce73f93580598934128aa AS runtime
+FROM eclipse-temurin:21-jre-alpine@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70 AS runtime
 
 RUN addgroup -S -g 10001 lyrashop \
     && adduser -S -D -H -u 10001 -G lyrashop lyrashop

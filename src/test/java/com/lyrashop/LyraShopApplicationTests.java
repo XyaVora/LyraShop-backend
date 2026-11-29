@@ -22,7 +22,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
@@ -32,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -39,6 +44,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.StreamSupport;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
@@ -59,6 +66,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -91,6 +99,17 @@ import com.lyrashop.security.AccessTokenClaimsValidator;
 import com.lyrashop.user.entity.User;
 import com.lyrashop.user.entity.UserRole;
 import com.lyrashop.user.repository.UserRepository;
+import com.lyrashop.order.service.OrderService;
+import com.lyrashop.order.service.SepayApiTransaction;
+import com.lyrashop.order.service.SepayPaymentService;
+import com.lyrashop.order.service.SepayReconciliationService;
+import com.lyrashop.order.service.SepayReconciliationService.Source;
+import com.lyrashop.order.dto.ResolveSepayReconciliationRequest;
+import com.lyrashop.order.dto.ResolveSepayReconciliationRequest.Action;
+import com.lyrashop.order.entity.ShopOrder;
+import com.lyrashop.order.entity.PaymentMethod;
+import com.lyrashop.order.entity.DeliveryAction;
+import com.lyrashop.order.repository.ShopOrderRepository;
 
 import jakarta.persistence.EntityManager;
 import jakarta.servlet.http.Cookie;
@@ -100,6 +119,18 @@ import jakarta.servlet.http.Cookie;
         webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = {
                 "app.security.cors.allowed-origins=https://shop.example.test",
+                "app.sepay.bank-code=VCB",
+                "app.sepay.account-number=1017588888",
+                "app.sepay.account-name=LYRA TEST",
+                "app.sepay.webhook-secret=integration-test-sepay-secret",
+                "app.sepay.api-token=integration-test-not-a-real-token",
+                "app.sepay.api-mode=sandbox",
+                "app.sepay.api-poll-initial-delay=24h",
+                "app.order.expiration-sweep-initial-delay=24h",
+                "app.mail-outbox.initial-delay=24h",
+                "management.health.mail.enabled=false",
+                "app.order-notifications.frontend-url=https://shop.example.test",
+                "app.uploads.cleanup-initial-delay=24h",
                 "app.security.jwt.secret-base64="
                         + "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
         }
@@ -158,6 +189,27 @@ class LyraShopApplicationTests {
 
     @Autowired
     private ReviewRepository reviewRepository;
+
+    @Autowired
+    private OrderService orderService;
+
+    @Autowired
+    private SepayPaymentService sepayPaymentService;
+
+    @Autowired
+    private SepayReconciliationService sepayReconciliationService;
+
+    @Autowired
+    private ShopOrderRepository shopOrderRepository;
+
+    @Autowired
+    private com.lyrashop.order.service.OrderExpirationJob orderExpirationJob;
+
+    @Autowired
+    private com.lyrashop.messaging.service.EmailOutboxService emailOutboxService;
+
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private org.springframework.mail.javamail.JavaMailSender orderMailSender;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -1445,7 +1497,8 @@ class LyraShopApplicationTests {
         ));
         String path = "/api/v1/admin/products/" + product.getId()
                 + "/variants/" + variant.getId() + "/inventory";
-        String body = objectMapper.writeValueAsString(Map.of("stock", 17, "version", variant.getVersion()));
+        String body = objectMapper.writeValueAsString(Map.of(
+                "stock", 17, "version", variant.getVersion(), "reason", "Stock count correction"));
         String adminToken = accessTokenForRole(UserRole.ADMIN);
 
         mockMvc.perform(patch(path).contentType(MediaType.APPLICATION_JSON).content(body))
@@ -1504,36 +1557,36 @@ class LyraShopApplicationTests {
                         otherProduct.getId(), variant.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"stock\":3,\"version\":0}"))
+                        .content("{\"stock\":3,\"version\":0,\"reason\":\"Stock count correction\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("VARIANT_NOT_FOUND"));
         mockMvc.perform(patch("/api/v1/admin/products/not-a-uuid/variants/{variantId}/inventory", variant.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"stock\":3,\"version\":0}"))
+                        .content("{\"stock\":3,\"version\":0,\"reason\":\"Stock count correction\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("VARIANT_PRODUCT_NOT_FOUND"));
         mockMvc.perform(patch("/api/v1/admin/products/{productId}/variants/not-a-uuid/inventory", product.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"stock\":3,\"version\":0}"))
+                        .content("{\"stock\":3,\"version\":0,\"reason\":\"Stock count correction\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("VARIANT_NOT_FOUND"));
         mockMvc.perform(patch("/api/v1/admin/products/00000000-0000-0000-0000-000000000000/variants/{variantId}/inventory", variant.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"stock\":3,\"version\":0}"))
+                        .content("{\"stock\":3,\"version\":0,\"reason\":\"Stock count correction\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("VARIANT_PRODUCT_NOT_FOUND"));
         mockMvc.perform(patch(path)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"stock\":-1,\"version\":0}"))
+                        .content("{\"stock\":-1,\"version\":0,\"reason\":\"Stock count correction\"}"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(patch(path)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"stock\":3,\"version\":0,\"sku\":\"MASS-ASSIGNMENT\"}"))
+                        .content("{\"stock\":3,\"version\":0,\"reason\":\"Stock count correction\",\"sku\":\"MASS-ASSIGNMENT\"}"))
                 .andExpect(status().isBadRequest());
 
         variant.deactivate();
@@ -1543,7 +1596,7 @@ class LyraShopApplicationTests {
         mockMvc.perform(patch(path)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"stock\":9,\"version\":1}"))
+                        .content("{\"stock\":9,\"version\":1,\"reason\":\"Stock count correction\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.stock").value(9))
                 .andExpect(jsonPath("$.version").value(2));
@@ -1598,7 +1651,8 @@ class LyraShopApplicationTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "stock", stock,
-                                "version", version
+                                "version", version,
+                                "reason", "Concurrent stock count correction"
                         ))))
                 .andReturn()
                 .getResponse()
@@ -2076,7 +2130,7 @@ class LyraShopApplicationTests {
                 category.getId()
         ));
         product.deactivate();
-        productRepository.saveAndFlush(product);
+        product = productRepository.saveAndFlush(product);
         ProductVariant activeVariant = productVariantRepository.saveAndFlush(ProductVariant.create(
                 product.getId(), "DET-A-" + suffix, "M", "Black", new BigDecimal("34.00"), 4
         ));
@@ -2151,7 +2205,7 @@ class LyraShopApplicationTests {
                 .andExpect(jsonPath("$.content[0].basePrice").value(49.99))
                 .andExpect(jsonPath("$.content[0].categoryId").value(category.getId()))
                 .andExpect(jsonPath("$.content[0].active").doesNotExist())
-                .andExpect(jsonPath("$.content[0].variants").doesNotExist())
+                .andExpect(jsonPath("$.content[0].variants").isEmpty())
                 .andExpect(jsonPath("$.totalElements").value(1));
 
         mockMvc.perform(get("/api/v1/products/{id}", visible.getId()))
@@ -2286,7 +2340,8 @@ class LyraShopApplicationTests {
                 .andExpect(jsonPath("$.images[0].primary").value(true));
         mockMvc.perform(get("/api/v1/products").param("keyword", suffix))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content[0].images").doesNotExist());
+                .andExpect(jsonPath("$.content[0].images[0].url")
+                        .value("https://cdn.example.test/" + suffix + ".jpg"));
     }
 
     @Test
@@ -2535,7 +2590,9 @@ class LyraShopApplicationTests {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
                 .andExpect(jsonPath("$.items").isEmpty());
         mockMvc.perform(put("/api/v1/orders/{id}/cancel", orderId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Customer changed their mind\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
         entityManager.clear();
@@ -2556,12 +2613,863 @@ class LyraShopApplicationTests {
                                 "shippingPhone", "0900000000",
                                 "paymentMethod", "VNPAY"
                         ))))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_PAYMENT_METHOD"));
-        mockMvc.perform(get("/api/v1/payments/vnpay/ipn"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.RspCode").value("97"));
+                .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void adminCanConfirmSepayTransferAfterCheckingBankAccount() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        Category category = categoryRepository.saveAndFlush(Category.create(
+                "Manual SePay " + suffix, "manual-sepay-" + suffix, null, null));
+        Product product = productRepository.saveAndFlush(Product.create(
+                "Manual SePay product " + suffix, "manual-sepay-product-" + suffix, null,
+                new BigDecimal("100000.00"), category.getId()));
+        ProductVariant variant = productVariantRepository.saveAndFlush(ProductVariant.create(
+                product.getId(), "MANUAL-SEPAY-" + suffix, "M", "Black", new BigDecimal("100000.00"), 2));
+        String customerToken = accessTokenForRole(UserRole.CUSTOMER);
+        mockMvc.perform(post("/api/v1/cart/items")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("variantId", variant.getId(), "quantity", 1))))
+                .andExpect(status().isCreated());
+        var created = mockMvc.perform(post("/api/v1/orders")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "shippingAddress", "12 Test Street", "shippingPhone", "0900000000",
+                                "paymentMethod", "SEPAY"))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.expiresAt").isNotEmpty())
+                .andExpect(jsonPath("$.sepay.paymentCode").isNotEmpty())
+                .andReturn();
+        String orderId = objectMapper.readTree(created.getResponse().getContentAsByteArray()).path("id").asText();
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/sepay/confirm-payment", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isForbidden());
+        String adminToken = accessTokenForRole(UserRole.ADMIN);
+        mockMvc.perform(get("/api/v1/admin/orders/{id}", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(jsonPath("$.sepay.paymentCode").isNotEmpty());
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/sepay/confirm-payment", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paymentStatus").value("PAID"));
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/sepay/confirm-payment", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    @Transactional
+    void sepayExpiryMigrationGrantsGraceAndPreservesExistingDeadlinesAndPaidOrders() {
+        User user = userRepository.saveAndFlush(User.createCustomer("expiry-migration-" + UUID.randomUUID()
+                + "@example.com", PASSWORD_HASH, "Migration buyer", null));
+        ShopOrder legacy = ShopOrder.create(user.getId(), new BigDecimal("130000.00"), PaymentMethod.SEPAY,
+                "12 Test Street", "0900000000", null);
+        ShopOrder paid = ShopOrder.create(user.getId(), new BigDecimal("130000.00"), PaymentMethod.SEPAY,
+                "12 Test Street", "0900000000", null);
+        paid.markPaid();
+        paid.assignExpiration(Instant.now().minusSeconds(3600));
+        ShopOrder existing = ShopOrder.create(user.getId(), new BigDecimal("130000.00"), PaymentMethod.SEPAY,
+                "12 Test Street", "0900000000", null);
+        Instant existingDeadline = Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.MICROS);
+        existing.assignExpiration(existingDeadline);
+        shopOrderRepository.saveAllAndFlush(List.of(legacy, paid, existing));
+        Instant before = Instant.now();
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/migration/V47__expire_unpaid_sepay_orders.sql"))
+                .execute(jdbcTemplate.getDataSource());
+        entityManager.clear();
+        assertThat(shopOrderRepository.findById(legacy.getId()).orElseThrow().getExpiresAt())
+                .isBetween(before.plusSeconds(1799), Instant.now().plusSeconds(1801));
+        var paidAfter = shopOrderRepository.findById(paid.getId()).orElseThrow();
+        assertThat(paidAfter.getExpiresAt()).isNull();
+        assertThat(paidAfter.getPaymentStatus().name()).isEqualTo("PAID");
+        assertThat(shopOrderRepository.findById(existing.getId()).orElseThrow().getExpiresAt())
+                .isEqualTo(existingDeadline);
+    }
+
+    @Test
+    void sepayReservationExpiresAndRestoresStockVoucherAndCoinsOnlyOnce() throws Exception {
+        var fixture = expiringSepayCase();
+        assertThat(fixture.deadline()).isBetween(Instant.now().plusSeconds(1750), Instant.now().plusSeconds(1810));
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+        jdbcTemplate.update("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?",
+                uuidBytes(fixture.orderId()));
+        orderExpirationJob.expirePendingOrders();
+        orderService.expirePending(fixture.orderId(), Instant.now());
+
+        var expired = shopOrderRepository.findById(fixture.orderId()).orElseThrow();
+        assertThat(expired.getStatus().name()).isEqualTo("CANCELLED");
+        assertThat(expired.getPaymentStatus().name()).isEqualTo("UNPAID");
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject("SELECT coin_balance FROM loyalty_accounts WHERE user_id = ?",
+                Long.class, uuidBytes(fixture.userId()))).isEqualTo(100L);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE order_id = ?",
+                Integer.class, uuidBytes(fixture.orderId()))).isZero();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM inventory_adjustments WHERE order_id = ? AND movement_type = 'ORDER_EXPIRED'
+                """, Integer.class, uuidBytes(fixture.orderId()))).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM loyalty_transactions WHERE order_id = ? AND transaction_type = 'ORDER_REFUND'
+                """, Integer.class, uuidBytes(fixture.orderId()))).isEqualTo(1);
+        mockMvc.perform(get("/api/v1/orders/{id}", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.sepay").doesNotExist());
+    }
+
+    @Test
+    void paidSepayOrdersStayReservedUntilFulfilledInsteadOfExpiring() throws Exception {
+        var fixture = expiringSepayCase();
+        String adminToken = accessTokenForRole(UserRole.ADMIN);
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/sepay/confirm-payment", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.expiresAt").value(nullValue()));
+        orderService.expirePending(fixture.orderId(), Instant.now().plus(2, ChronoUnit.DAYS));
+
+        // Defensive query filtering also protects legacy paid orders with a stale deadline.
+        jdbcTemplate.update("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 DAY WHERE id = ?",
+                uuidBytes(fixture.orderId()));
+        assertThat(shopOrderRepository.findExpiredPendingIds(Instant.now(), org.springframework.data.domain.PageRequest.of(0, 1000)))
+                .doesNotContain(fixture.orderId());
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getPaymentStatus().name()).isEqualTo("PAID");
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+    }
+
+    @Test
+    void manualConfirmationCannotReviveAnOverdueSepayOrder() throws Exception {
+        var fixture = expiringSepayCase();
+        jdbcTemplate.update("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?",
+                uuidBytes(fixture.orderId()));
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/sepay/confirm-payment", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessTokenForRole(UserRole.ADMIN)))
+                .andExpect(status().isConflict());
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getPaymentStatus().name()).isEqualTo("UNPAID");
+        orderService.expirePending(fixture.orderId(), Instant.now());
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(3);
+    }
+
+    @Test
+    void lateWebhooksRemainUnappliedAndVisibleForReconciliation() throws Exception {
+        var fixture = expiringSepayCase();
+        jdbcTemplate.update("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?",
+                uuidBytes(fixture.orderId()));
+        long transactionId = java.util.concurrent.ThreadLocalRandom.current().nextLong(9007199254740992L, Long.MAX_VALUE);
+        String body = objectMapper.writeValueAsString(Map.of("id", transactionId, "code", fixture.code(),
+                "accountNumber", "1017588888", "transferAmount", fixture.amount().longValueExact(), "transferType", "in"));
+        String timestamp = Long.toString(Instant.now().getEpochSecond());
+        mockMvc.perform(post("/api/v1/payments/sepay/webhook").contentType(MediaType.APPLICATION_JSON)
+                        .header("X-SePay-Timestamp", timestamp).header("X-SePay-Signature", sepaySignature(timestamp, body))
+                        .content(body)).andExpect(status().isCreated());
+        assertThat(jdbcTemplate.queryForObject("SELECT reason FROM sepay_webhook_transactions WHERE transaction_id = ?",
+                String.class, transactionId)).isEqualTo("ORDER_EXPIRED");
+        String adminToken = accessTokenForRole(UserRole.ADMIN);
+        mockMvc.perform(get("/api/v1/admin/payments/sepay/reconciliation")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.transactionId == '" + transactionId + "')].reason")
+                        .value(org.hamcrest.Matchers.hasItem("ORDER_EXPIRED")));
+        orderService.expirePending(fixture.orderId(), Instant.now());
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getPaymentStatus().name()).isEqualTo("UNPAID");
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(3);
+    }
+
+    @Test
+    void apiPollingRetainsRecentCancelledOrdersForLateTransferReconciliation() throws Exception {
+        var fixture = expiringSepayCase();
+        jdbcTemplate.update("UPDATE orders SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?",
+                uuidBytes(fixture.orderId()));
+        orderService.expirePending(fixture.orderId(), Instant.now());
+        assertThat(sepayPaymentService.pendingApiPollTargets(1000, Instant.now().minusSeconds(30)))
+                .anyMatch(target -> target.orderId().equals(fixture.orderId()));
+        UUID transactionId = UUID.randomUUID();
+        sepayPaymentService.confirmFromApi(fixture.orderId(), new SepayApiTransaction(transactionId,
+                fixture.code(), fixture.code(), "1017588888", fixture.amount(), "in", Instant.now()));
+        assertThat(jdbcTemplate.queryForObject("SELECT reason FROM sepay_api_transactions WHERE transaction_id = ?",
+                String.class, transactionId.toString())).isEqualTo("ORDER_NOT_PAYABLE");
+        jdbcTemplate.update("UPDATE orders SET updated_at = UTC_TIMESTAMP(6) - INTERVAL 2 DAY WHERE id = ?",
+                uuidBytes(fixture.orderId()));
+        assertThat(sepayPaymentService.pendingApiPollTargets(1000, Instant.now().minusSeconds(30)))
+                .noneMatch(target -> target.orderId().equals(fixture.orderId()));
+    }
+
+    @Test
+    void concurrentExpirationAndManualPaymentDoNotReleasePaidStockOrRestoreItTwice() throws Exception {
+        var fixture = expiringSepayCase();
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            var payment = executor.submit(() -> {
+                await(barrier);
+                try { orderService.confirmSepayPayment(fixture.orderId()); }
+                catch (com.lyrashop.order.service.InvalidOrderStatusException ignored) { }
+            });
+            var expiration = executor.submit(() -> {
+                await(barrier);
+                orderService.expirePending(fixture.orderId(), fixture.deadline().plusSeconds(1));
+            });
+            payment.get(15, TimeUnit.SECONDS);
+            expiration.get(15, TimeUnit.SECONDS);
+        }
+        var order = shopOrderRepository.findById(fixture.orderId()).orElseThrow();
+        int stock = productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock();
+        if ("PAID".equals(order.getPaymentStatus().name())) {
+            assertThat(order.getStatus().name()).isEqualTo("PENDING");
+            assertThat(stock).isEqualTo(2);
+        } else {
+            assertThat(order.getStatus().name()).isEqualTo("CANCELLED");
+            assertThat(stock).isEqualTo(3);
+        }
+    }
+
+    @Test
+    void failedCodDeliveryCanBeRetriedWithoutRestockingOrPrematurelyTakingPayment() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.COD);
+        String admin = accessTokenForRole(UserRole.ADMIN);
+        postDelivery(admin, fixture.orderId(), "fail", "Không liên hệ được khách", "DELIVERY_FAILED");
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getPaymentStatus().name()).isEqualTo("UNPAID");
+        assertThat(jdbcTemplate.queryForObject("SELECT coin_balance FROM loyalty_accounts WHERE user_id = ?",
+                Long.class, uuidBytes(fixture.userId()))).isEqualTo(50L);
+        mockMvc.perform(put("/api/v1/orders/{id}/confirm-received", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                .andExpect(status().isConflict());
+        postDelivery(admin, fixture.orderId(), "retry", "Khách đã hẹn nhận", "SHIPPING");
+        postDelivery(admin, fixture.orderId(), "fail", "Khách vắng nhà", "DELIVERY_FAILED");
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getDeliveryFailureCount()).isEqualTo(2);
+        postDelivery(admin, fixture.orderId(), "retry", "Hẹn lần cuối", "SHIPPING");
+        mockMvc.perform(put("/api/v1/admin/orders/{id}/status", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"DELIVERED\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.paymentStatus").value("PAID"))
+                .andExpect(jsonPath("$.returnEligible").value(true));
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM loyalty_transactions WHERE order_id = ? AND transaction_type = 'ORDER_EARN'
+                """, Integer.class, uuidBytes(fixture.orderId()))).isEqualTo(1);
+    }
+
+    @Test
+    void returnedCodShipmentReleasesInventoryVoucherAndCoinsOnlyWhenWarehouseReceivesIt() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.COD);
+        String admin = accessTokenForRole(UserRole.ADMIN);
+        postDelivery(admin, fixture.orderId(), "fail", "x".repeat(400), "DELIVERY_FAILED");
+        postDelivery(admin, fixture.orderId(), "return-to-shop", "Khách từ chối nhận", "RETURNING_TO_SHOP");
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE order_id = ?",
+                Integer.class, uuidBytes(fixture.orderId()))).isEqualTo(1);
+        postDelivery(admin, fixture.orderId(), "receive-return", "Kho đã kiểm đếm đủ hàng", "RETURNED_TO_SHOP");
+        var returned = shopOrderRepository.findById(fixture.orderId()).orElseThrow();
+        assertThat(returned.getPaymentStatus().name()).isEqualTo("UNPAID");
+        assertThat(returned.getReturnedToShopAt()).isNotNull();
+        assertThat(returned.getReturnStatus()).isNull();
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject("SELECT coin_balance FROM loyalty_accounts WHERE user_id = ?",
+                Long.class, uuidBytes(fixture.userId()))).isEqualTo(100L);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM voucher_redemptions WHERE order_id = ?",
+                Integer.class, uuidBytes(fixture.orderId()))).isZero();
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/refunds", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":1,\"reference\":\"COD-UNPAID-REFUND\"}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/api/v1/orders/{id}", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                .andExpect(jsonPath("$.status").value("RETURNED_TO_SHOP"))
+                .andExpect(jsonPath("$.returnToShopReason").value("Khách từ chối nhận"))
+                .andExpect(jsonPath("$.returnEligible").value(false));
+    }
+
+    @Test
+    void paidShipmentReturnRequiresASeparateRefundAndIsExcludedFromRevenueAndTierSpend() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.SEPAY);
+        String admin = accessTokenForRole(UserRole.ADMIN);
+        postDelivery(admin, fixture.orderId(), "fail", "Khách từ chối nhận", "DELIVERY_FAILED");
+        postDelivery(admin, fixture.orderId(), "return-to-shop", "Đơn vị vận chuyển đang hoàn về", "RETURNING_TO_SHOP");
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/refunds", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("amount", fixture.amount(), "reference", "EARLY-" + fixture.orderId()))))
+                .andExpect(status().isConflict());
+        postDelivery(admin, fixture.orderId(), "receive-return", "Đã nhận đủ hàng hoàn", "RETURNED_TO_SHOP");
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getPaymentStatus().name()).isEqualTo("PAID");
+        assertThat(shopOrderRepository.sumPaidTotalByUserId(fixture.userId())).isZero();
+        assertThat(shopOrderRepository.findActionableForAdmin(org.springframework.data.domain.PageRequest.of(0, 1000)))
+                .anyMatch(order -> order.getId().equals(fixture.orderId()));
+        BigDecimal firstRefund = new BigDecimal("20000.00");
+        for (var amount : List.of(firstRefund, fixture.amount().subtract(firstRefund))) {
+            mockMvc.perform(post("/api/v1/admin/orders/{id}/refunds", fixture.orderId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin).contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("amount", amount, "reference", "REF-" + UUID.randomUUID()))))
+                    .andExpect(status().isOk());
+        }
+        var refunded = shopOrderRepository.findById(fixture.orderId()).orElseThrow();
+        assertThat(refunded.getStatus().name()).isEqualTo("RETURNED_TO_SHOP");
+        assertThat(refunded.getPaymentStatus().name()).isEqualTo("REFUNDED");
+        assertThat(refunded.getRefundedAmount()).isEqualByComparingTo(fixture.amount());
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM loyalty_transactions WHERE order_id = ? AND transaction_type = 'ORDER_REFUND'
+                """, Integer.class, uuidBytes(fixture.orderId()))).isEqualTo(1);
+        assertThat(shopOrderRepository.findActionableForAdmin(org.springframework.data.domain.PageRequest.of(0, 1000)))
+                .noneMatch(order -> order.getId().equals(fixture.orderId()));
+    }
+
+    @Test
+    void deliveryReturnCannotBeBypassedByStatusUpdatesOrCustomerActions() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.COD);
+        String admin = accessTokenForRole(UserRole.ADMIN);
+        mockMvc.perform(put("/api/v1/admin/orders/{id}/status", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"RETURNED_TO_SHOP\"}"))
+                .andExpect(status().isConflict());
+        for (String action : List.of("fail", "retry", "return-to-shop", "receive-return")) {
+            mockMvc.perform(post("/api/v1/admin/orders/{id}/delivery/" + action, fixture.orderId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"Customer action\"}"))
+                    .andExpect(status().isForbidden());
+        }
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/delivery/receive-return", fixture.orderId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Không được nhảy bước\"}"))
+                .andExpect(status().isConflict());
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+    }
+
+    @Test
+    void concurrentWarehouseReceiptsRestoreStockAndLoyaltyOnlyOnce() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.SEPAY);
+        orderService.updateDelivery(fixture.orderId(), DeliveryAction.FAIL, "Không giao được");
+        orderService.updateDelivery(fixture.orderId(), DeliveryAction.RETURN_TO_SHOP, "Hoàn về kho");
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Boolean> receive = () -> {
+                await(barrier);
+                try {
+                    orderService.updateDelivery(fixture.orderId(), DeliveryAction.RECEIVE_RETURN, "Đã nhận đủ");
+                    return true;
+                } catch (com.lyrashop.order.service.InvalidOrderStatusException expected) { return false; }
+            };
+            var first = executor.submit(receive);
+            var second = executor.submit(receive);
+            assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+        }
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM inventory_adjustments WHERE order_id = ? AND movement_type = 'SHIPMENT_RETURN_RECEIVED'
+                """, Integer.class, uuidBytes(fixture.orderId()))).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("SELECT coin_balance FROM loyalty_accounts WHERE user_id = ?",
+                Long.class, uuidBytes(fixture.userId()))).isEqualTo(100L);
+    }
+
+    private void postDelivery(String admin, UUID orderId, String action, String reason, String expected) throws Exception {
+        mockMvc.perform(post("/api/v1/admin/orders/{id}/delivery/" + action, orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("reason", reason))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value(expected));
+    }
+
+    private ExpiringSepayCase shippingDeliveryCase(PaymentMethod method) throws Exception {
+        var fixture = reservingOrder(method.name());
+        if (method == PaymentMethod.SEPAY) orderService.confirmSepayPayment(fixture.orderId());
+        for (String status : List.of("CONFIRMED", "PROCESSING", "SHIPPING")) {
+            orderService.updateStatus(fixture.orderId(), status);
+        }
+        return fixture;
+    }
+
+    private ExpiringSepayCase expiringSepayCase() throws Exception {
+        return reservingOrder("SEPAY");
+    }
+
+    @Test
+    void orderPlacementQueuesOneEmailAndIdempotentReplayDoesNotCreateAnother() throws Exception {
+        var fixture = reservingOrder("SEPAY");
+        assertThat(orderEmailCount(fixture.orderId())).isEqualTo(1);
+        String recipient = userRepository.findById(fixture.userId()).orElseThrow().getEmail();
+        var row = jdbcTemplate.queryForMap("""
+                SELECT recipient, subject, body, status FROM email_outbox WHERE event_key LIKE ?
+                """, "order:" + fixture.orderId() + ":event:%");
+        assertThat(row.get("recipient")).isEqualTo(recipient);
+        assertThat(row.get("status")).isEqualTo("PENDING");
+        assertThat(row.get("body").toString()).contains("https://shop.example.test/orders/" + fixture.orderId(), "Chưa thanh toán");
+        mockMvc.perform(post("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token())
+                        .header("Idempotency-Key", fixture.idempotencyKey()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("shippingAddress", "12 Test Street",
+                                "shippingPhone", "0900000000", "paymentMethod", "SEPAY", "voucherCode", "LYRA10", "loyaltyCoins", 50))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(fixture.orderId().toString()));
+        assertThat(orderEmailCount(fixture.orderId())).isEqualTo(1);
+        org.mockito.Mockito.verifyNoInteractions(orderMailSender);
+    }
+
+    @Test
+    void orderChangeAndNotificationAreRolledBackTogether() throws Exception {
+        var fixture = reservingOrder("COD");
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            orderService.updateStatus(fixture.orderId(), "CONFIRMED");
+            throw new IllegalStateException("Abort the simulated business transaction");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getStatus().name()).isEqualTo("PENDING");
+        assertThat(orderEmailCount(fixture.orderId())).isEqualTo(1);
+        assertThat(orderEmailCount(fixture.orderId(), "CONFIRMED")).isZero();
+    }
+
+    @Test
+    void identicalTrackingUpdatesAndRepeatedExpirationDoNotCreateDuplicateEmails() throws Exception {
+        var fixture = reservingOrder("COD");
+        Instant eta = Instant.now().plusSeconds(86400).truncatedTo(ChronoUnit.MICROS);
+        orderService.updateTracking(fixture.orderId(), "Test carrier", "TRACK-001", "https://example.test/track", eta);
+        orderService.updateTracking(fixture.orderId(), "Test carrier", "TRACK-001", "https://example.test/track", eta);
+        assertThat(orderEmailCount(fixture.orderId(), "TRACKING_ASSIGNED")).isEqualTo(1);
+        orderService.expirePending(fixture.orderId(), fixture.deadline().plusSeconds(1));
+        orderService.expirePending(fixture.orderId(), fixture.deadline().plusSeconds(1));
+        assertThat(orderEmailCount(fixture.orderId(), "EXPIRED")).isEqualTo(1);
+        assertThat(orderEmailCount(fixture.orderId())).isEqualTo(3);
+    }
+
+    @Test
+    void deliveryReturnAndRefundEmailsReflectEachCommittedBusinessEvent() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.SEPAY);
+        orderService.updateDelivery(fixture.orderId(), DeliveryAction.FAIL, "Không giao được");
+        orderService.updateDelivery(fixture.orderId(), DeliveryAction.RETURN_TO_SHOP, "Khách từ chối nhận");
+        orderService.updateDelivery(fixture.orderId(), DeliveryAction.RECEIVE_RETURN, "Kho đã nhận đủ hàng");
+        UUID admin = UUID.fromString(jwtDecoder.decode(accessTokenForRole(UserRole.ADMIN)).getSubject());
+        orderService.refundOrder(fixture.orderId(), admin, new com.lyrashop.order.dto.RefundOrderRequest(
+                fixture.amount(), "MAIL-REF-" + UUID.randomUUID(), "Đã chuyển khoản hoàn"));
+        for (String event : List.of("ORDER_PLACED", "PAYMENT_CONFIRMED", "CONFIRMED", "PROCESSING", "SHIPPING",
+                "DELIVERY_FAILED", "RETURNING_TO_SHOP", "RETURNED_TO_SHOP", "REFUNDED")) {
+            assertThat(orderEmailCount(fixture.orderId(), event)).as(event).isEqualTo(1);
+        }
+        assertThat(orderEmailCount(fixture.orderId())).isEqualTo(9);
+    }
+
+    @Test
+    void customerReturnApprovalReceiptAndRefundEachCreateAnOrderEmail() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.COD);
+        orderService.updateStatus(fixture.orderId(), "DELIVERED");
+        var order = shopOrderRepository.findById(fixture.orderId()).orElseThrow();
+        var request = new com.lyrashop.order.dto.ReturnRequest("Không vừa size",
+                List.of(new com.lyrashop.order.dto.ReturnRequest.Item(order.getItems().getFirst().getId(), 1)), List.of());
+        orderService.requestReturn(fixture.userId(), fixture.orderId(), request);
+        orderService.approveReturn(fixture.orderId(), "Chấp nhận trả hàng");
+        orderService.receiveReturn(fixture.orderId(), "Đã nhận hàng");
+        UUID admin = UUID.fromString(jwtDecoder.decode(accessTokenForRole(UserRole.ADMIN)).getSubject());
+        orderService.refundOrder(fixture.orderId(), admin, new com.lyrashop.order.dto.RefundOrderRequest(
+                order.getTotalAmount().subtract(order.getShippingFee()).subtract(order.getGiftWrapFee()),
+                "MAIL-RETURN-" + UUID.randomUUID(), "Đã hoàn tiền hàng"));
+        for (String event : List.of("DELIVERED", "RETURN_REQUESTED", "RETURN_APPROVED", "RETURN_RECEIVED", "REFUNDED")) {
+            assertThat(orderEmailCount(fixture.orderId(), event)).as(event).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void cancelledAndResubmittedReturnRequestsAreDistinctNotificationEvents() throws Exception {
+        var fixture = shippingDeliveryCase(PaymentMethod.COD);
+        orderService.updateStatus(fixture.orderId(), "DELIVERED");
+        var order = shopOrderRepository.findById(fixture.orderId()).orElseThrow();
+        var request = new com.lyrashop.order.dto.ReturnRequest("Không vừa size",
+                List.of(new com.lyrashop.order.dto.ReturnRequest.Item(order.getItems().getFirst().getId(), 1)), List.of());
+        orderService.requestReturn(fixture.userId(), fixture.orderId(), request);
+        orderService.cancelReturn(fixture.userId(), fixture.orderId());
+        orderService.requestReturn(fixture.userId(), fixture.orderId(), request);
+        orderService.rejectReturn(fixture.orderId(), "Không đáp ứng điều kiện");
+        assertThat(orderEmailCount(fixture.orderId(), "RETURN_REQUESTED")).isEqualTo(2);
+        assertThat(orderEmailCount(fixture.orderId(), "RETURN_CANCELLED")).isEqualTo(1);
+        assertThat(orderEmailCount(fixture.orderId(), "RETURN_REJECTED")).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentEmailDeliveryWorkersSendTheSamePendingEmailOnlyOnce() throws Exception {
+        var fixture = reservingOrder("COD");
+        long id = jdbcTemplate.queryForObject("SELECT id FROM email_outbox WHERE event_key LIKE ?", Long.class,
+                "order:" + fixture.orderId() + ":event:%");
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Runnable deliver = () -> { await(barrier); emailOutboxService.deliver(id); };
+            var first = executor.submit(deliver);
+            var second = executor.submit(deliver);
+            first.get(15, TimeUnit.SECONDS);
+            second.get(15, TimeUnit.SECONDS);
+        }
+        org.mockito.Mockito.verify(orderMailSender, org.mockito.Mockito.times(1))
+                .send(org.mockito.ArgumentMatchers.any(org.springframework.mail.SimpleMailMessage.class));
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM email_outbox WHERE id = ?", String.class, id))
+                .isEqualTo("SENT");
+    }
+
+    @Test
+    void smtpOutageKeepsTheOrderIntactAndRespectsBackoffBeforeRetrying() throws Exception {
+        var fixture = reservingOrder("COD");
+        long id = jdbcTemplate.queryForObject("SELECT id FROM email_outbox WHERE event_key LIKE ?", Long.class,
+                "order:" + fixture.orderId() + ":event:%");
+        org.mockito.Mockito.doThrow(new org.springframework.mail.MailSendException("SMTP unavailable"))
+                .doNothing().when(orderMailSender).send(org.mockito.ArgumentMatchers.any(org.springframework.mail.SimpleMailMessage.class));
+        emailOutboxService.deliver(id);
+        emailOutboxService.deliver(id);
+        org.mockito.Mockito.verify(orderMailSender, org.mockito.Mockito.times(1))
+                .send(org.mockito.ArgumentMatchers.any(org.springframework.mail.SimpleMailMessage.class));
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM email_outbox WHERE id = ?", String.class, id))
+                .isEqualTo("PENDING");
+        jdbcTemplate.update("UPDATE email_outbox SET next_attempt_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?", id);
+        emailOutboxService.deliver(id);
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM email_outbox WHERE id = ?", String.class, id))
+                .isEqualTo("SENT");
+        assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getStatus().name()).isEqualTo("PENDING");
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+    }
+
+    @Test
+    void duplicateEventKeysCannotOverwriteOrRequeueAnAlreadySentEmail() throws Exception {
+        String key = "test-order-event:" + UUID.randomUUID();
+        emailOutboxService.enqueueOnce(key, "shop@example.test", "buyer@example.test", "Original subject", "Original body");
+        long id = jdbcTemplate.queryForObject("SELECT id FROM email_outbox WHERE event_key = ?", Long.class, key);
+        emailOutboxService.deliver(id);
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Runnable retry = () -> {
+                await(barrier);
+                emailOutboxService.enqueueOnce(key, "other@example.test", "other-buyer@example.test", "Changed subject", "Changed body");
+            };
+            var first = executor.submit(retry);
+            var second = executor.submit(retry);
+            first.get(15, TimeUnit.SECONDS);
+            second.get(15, TimeUnit.SECONDS);
+        }
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM email_outbox WHERE event_key = ?", Integer.class, key)).isEqualTo(1);
+        var row = jdbcTemplate.queryForMap("SELECT recipient, subject, body, status FROM email_outbox WHERE id = ?", id);
+        assertThat(row.get("recipient")).isEqualTo("buyer@example.test");
+        assertThat(row.get("body")).isEqualTo("Original body");
+        assertThat(row.get("status")).isEqualTo("SENT");
+    }
+
+    private int orderEmailCount(UUID orderId) {
+        return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM email_outbox WHERE event_key LIKE ?", Integer.class,
+                "order:" + orderId + ":event:%");
+    }
+
+    private int orderEmailCount(UUID orderId, String event) {
+        return jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM email_outbox e JOIN tracking_events t
+                  ON e.event_key = CONCAT('order:', ?, ':event:', t.id)
+                WHERE t.order_id = ? AND t.status = ?
+                """, Integer.class, orderId.toString(), uuidBytes(orderId), event);
+    }
+
+    private ExpiringSepayCase reservingOrder(String paymentMethod) throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        Category category = categoryRepository.saveAndFlush(Category.create("Expiry " + suffix, "expiry-" + suffix, null, null));
+        Product product = productRepository.saveAndFlush(Product.create("Expiry product", "expiry-product-" + suffix,
+                null, new BigDecimal("100000.00"), category.getId()));
+        ProductVariant variant = productVariantRepository.saveAndFlush(ProductVariant.create(product.getId(),
+                "EXPIRY-" + suffix, "M", "Black", new BigDecimal("100000.00"), 3));
+        String token = accessTokenForRole(UserRole.CUSTOMER);
+        UUID userId = UUID.fromString(jwtDecoder.decode(token).getSubject());
+        mockMvc.perform(post("/api/v1/me/loyalty/check-in").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/cart/items").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("variantId", variant.getId(), "quantity", 1))))
+                .andExpect(status().isCreated());
+        String idempotencyKey = UUID.randomUUID().toString();
+        var created = mockMvc.perform(post("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header("Idempotency-Key", idempotencyKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("shippingAddress", "12 Test Street",
+                                "shippingPhone", "0900000000", "paymentMethod", paymentMethod, "voucherCode", "LYRA10", "loyaltyCoins", 50))))
+                .andExpect(status().isCreated()).andReturn();
+        var order = objectMapper.readTree(created.getResponse().getContentAsByteArray());
+        return new ExpiringSepayCase(UUID.fromString(order.path("id").asText()), variant.getId(), userId,
+                token, order.path("sepay").path("paymentCode").asText(), order.path("totalAmount").decimalValue(),
+                Instant.parse(order.path("expiresAt").asText()), idempotencyKey);
+    }
+
+    private record ExpiringSepayCase(UUID orderId, UUID variantId, UUID userId, String token,
+            String code, BigDecimal amount, Instant deadline, String idempotencyKey) {}
+
+    @Test
+    void sepayQrWebhookValidatesSignatureAmountAndDuplicate() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        Category category = categoryRepository.saveAndFlush(Category.create(
+                "SePay Category " + suffix, "sepay-category-" + suffix, null, null));
+        Product product = productRepository.saveAndFlush(Product.create(
+                "SePay Product " + suffix, "sepay-product-" + suffix, null,
+                new BigDecimal("100000.00"), category.getId()));
+        ProductVariant variant = productVariantRepository.saveAndFlush(ProductVariant.create(
+                product.getId(), "SEPAY-" + suffix, "M", "Black", new BigDecimal("100000.00"), 2));
+        String customerToken = accessTokenForRole(UserRole.CUSTOMER);
+        mockMvc.perform(get("/api/v1/payments/sepay/status"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
+        mockMvc.perform(post("/api/v1/cart/items")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("variantId", variant.getId(), "quantity", 1))))
+                .andExpect(status().isCreated());
+        var created = mockMvc.perform(post("/api/v1/orders")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "shippingAddress", "12 Test Street", "shippingPhone", "0900000000",
+                                "paymentMethod", "SEPAY"))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.paymentStatus").value("UNPAID"))
+                .andExpect(jsonPath("$.sepay.paymentCode").isNotEmpty())
+                .andExpect(jsonPath("$.sepay.qrUrl").value(containsStringIgnoringCase("vietqr.app")))
+                .andReturn();
+        var order = objectMapper.readTree(created.getResponse().getContentAsByteArray());
+        String orderId = order.path("id").asText();
+        String code = order.path("sepay").path("paymentCode").asText();
+        assertThat(code).matches("LYRA[0-9A-F]{16}");
+        mockMvc.perform(get("/api/v1/orders/{id}", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(jsonPath("$.sepay.paymentCode").value(code));
+
+        String timestamp = Long.toString(Instant.now().getEpochSecond());
+        String wrongAmount = objectMapper.writeValueAsString(Map.of(
+                "id", 900001, "code", code, "accountNumber", "1017588888",
+                "transferAmount", 1, "transferType", "in"));
+        mockMvc.perform(post("/api/v1/payments/sepay/webhook")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-SePay-Timestamp", timestamp)
+                        .header("X-SePay-Signature", "sha256=" + "0".repeat(64))
+                        .content(wrongAmount))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/payments/sepay/webhook")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-SePay-Timestamp", timestamp)
+                        .header("X-SePay-Signature", sepaySignature(timestamp, wrongAmount))
+                        .content(wrongAmount))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.success").value(true));
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reason FROM sepay_webhook_transactions WHERE transaction_id = 900001", String.class))
+                .isEqualTo("AMOUNT_MISMATCH");
+        String wrongAccount = objectMapper.writeValueAsString(Map.of(
+                "id", 900003, "code", code, "accountNumber", "0000000000",
+                "transferAmount", order.path("sepay").path("amount").decimalValue().longValueExact(),
+                "transferType", "in"));
+        mockMvc.perform(post("/api/v1/payments/sepay/webhook")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-SePay-Timestamp", timestamp)
+                        .header("X-SePay-Signature", sepaySignature(timestamp, wrongAccount))
+                        .content(wrongAccount))
+                .andExpect(status().isCreated());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reason FROM sepay_webhook_transactions WHERE transaction_id = 900003", String.class))
+                .isEqualTo("ACCOUNT_MISMATCH");
+        String paid = objectMapper.writeValueAsString(Map.of(
+                "id", 900002, "code", code.substring(0, 12), "content", "Thanh toan " + code,
+                "accountNumber", "1017588888",
+                "transferAmount", order.path("sepay").path("amount").decimalValue().longValueExact(),
+                "transferType", "in"));
+        for (int i = 0; i < 2; i++) {
+            mockMvc.perform(post("/api/v1/payments/sepay/webhook")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .header("X-SePay-Timestamp", timestamp)
+                            .header("X-SePay-Signature", sepaySignature(timestamp, paid))
+                            .content(paid))
+                    .andExpect(status().isCreated());
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT CONCAT(outcome, ':', COALESCE(reason, '')) FROM sepay_webhook_transactions WHERE transaction_id = 900002",
+                String.class)).isEqualTo("APPLIED:");
+        mockMvc.perform(get("/api/v1/orders/{id}", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(jsonPath("$.paymentStatus").value("PAID"))
+                .andExpect(jsonPath("$.sepay").doesNotExist());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sepay_webhook_transactions WHERE transaction_id = 900002", Integer.class))
+                .isEqualTo(1);
+        String late = objectMapper.writeValueAsString(Map.of(
+                "id", 900004, "code", code, "accountNumber", "1017588888",
+                "transferAmount", order.path("sepay").path("amount").decimalValue().longValueExact(),
+                "transferType", "in"));
+        mockMvc.perform(post("/api/v1/payments/sepay/webhook")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-SePay-Timestamp", timestamp)
+                        .header("X-SePay-Signature", sepaySignature(timestamp, late))
+                        .content(late))
+                .andExpect(status().isCreated());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reason FROM sepay_webhook_transactions WHERE transaction_id = 900004", String.class))
+                .isEqualTo("ORDER_NOT_PAYABLE");
+        assertThat(orderEmailCount(UUID.fromString(orderId), "PAYMENT_CONFIRMED")).isEqualTo(1);
+        assertThat(orderEmailCount(UUID.fromString(orderId))).isEqualTo(2);
+    }
+
+    private static String sepaySignature(String timestamp, String body) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec("integration-test-sepay-secret".getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] digest = mac.doFinal((timestamp + "." + body).getBytes(StandardCharsets.UTF_8));
+        return "sha256=" + HexFormat.of().formatHex(digest);
+    }
+
+    @Test
+    void sepayApiReconciliationRequiresMatchingAmountAndDeduplicatesTransaction() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        Category category = categoryRepository.saveAndFlush(Category.create(
+                "SePay API Category " + suffix, "sepay-api-category-" + suffix, null, null));
+        Product product = productRepository.saveAndFlush(Product.create(
+                "SePay API Product " + suffix, "sepay-api-product-" + suffix, null,
+                new BigDecimal("100000.00"), category.getId()));
+        ProductVariant variant = productVariantRepository.saveAndFlush(ProductVariant.create(
+                product.getId(), "SEPAY-API-" + suffix, "M", "Black", new BigDecimal("100000.00"), 2));
+        String customerToken = accessTokenForRole(UserRole.CUSTOMER);
+        mockMvc.perform(post("/api/v1/cart/items")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("variantId", variant.getId(), "quantity", 1))))
+                .andExpect(status().isCreated());
+        var created = mockMvc.perform(post("/api/v1/orders")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("shippingAddress", "12 Test Street",
+                                "shippingPhone", "0900000000", "paymentMethod", "SEPAY"))))
+                .andExpect(status().isCreated()).andReturn();
+        var order = objectMapper.readTree(created.getResponse().getContentAsByteArray());
+        UUID orderId = UUID.fromString(order.path("id").asText());
+        String code = order.path("sepay").path("paymentCode").asText();
+        BigDecimal amount = order.path("sepay").path("amount").decimalValue();
+        Instant now = Instant.now();
+
+        UUID wrongId = UUID.randomUUID();
+        sepayPaymentService.confirmFromApi(orderId, new SepayApiTransaction(wrongId, code, code,
+                "1017588888", BigDecimal.ONE, "in", now));
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reason FROM sepay_api_transactions WHERE transaction_id = ?", String.class, wrongId.toString()))
+                .isEqualTo("AMOUNT_MISMATCH");
+        mockMvc.perform(get("/api/v1/orders/{id}", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(jsonPath("$.paymentStatus").value("UNPAID"));
+
+        UUID paidId = UUID.randomUUID();
+        var transaction = new SepayApiTransaction(paidId, code, code, "1017588888", amount, "in", now);
+        sepayPaymentService.confirmFromApi(orderId, transaction);
+        sepayPaymentService.confirmFromApi(orderId, transaction);
+        mockMvc.perform(get("/api/v1/orders/{id}", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(jsonPath("$.paymentStatus").value("PAID"));
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sepay_api_transactions WHERE transaction_id = ?", Integer.class, paidId.toString()))
+                .isEqualTo(1);
+        assertThat(orderEmailCount(orderId, "PAYMENT_CONFIRMED")).isEqualTo(1);
+    }
+
+    @Test
+    void resolvesAnUnknownSepayCodeAndKeepsAnImmutableAuditTrail() throws Exception {
+        var fixture = reconciliationCase(Source.WEBHOOK, "UNKNOWN_CODE");
+        UUID orderId = fixture.order().getId();
+        String adminToken = accessTokenForRole(UserRole.ADMIN);
+        String path = "/api/v1/admin/payments/sepay/reconciliation/WEBHOOK/" + fixture.transactionId() + "/resolve";
+        String body = objectMapper.writeValueAsString(Map.of("action", "CONFIRM_PAYMENT",
+                "orderId", orderId, "note", "Verified bank statement"));
+
+        for (int retry = 0; retry < 2; retry++) {
+            mockMvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.action").value("CONFIRM_PAYMENT"))
+                    .andExpect(jsonPath("$.orderId").value(orderId.toString()));
+        }
+        assertThat(shopOrderRepository.findById(orderId).orElseThrow().getPaymentStatus().name()).isEqualTo("PAID");
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM tracking_events WHERE order_id = ? AND status = 'PAYMENT_CONFIRMED'
+                """, Integer.class, uuidBytes(orderId))).isEqualTo(1);
+        assertThat(orderEmailCount(orderId, "PAYMENT_CONFIRMED")).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT CONCAT(outcome, ':', reason) FROM sepay_webhook_transactions WHERE transaction_id = ?
+                """, String.class, fixture.transactionId())).isEqualTo("RESOLVED:UNKNOWN_CODE");
+        assertThat(sepayPaymentService.reconciliation()).noneMatch(row ->
+                fixture.transactionId().equals(String.valueOf(row.get("transactionId"))));
+        mockMvc.perform(get("/api/v1/admin/payments/sepay/reconciliation/resolved")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.transactionId == '" + fixture.transactionId() + "')].resolvedBy")
+                        .value(org.hamcrest.Matchers.hasItem(jwtDecoder.decode(adminToken).getSubject())));
+        mockMvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"DISMISS\",\"note\":\"Changed decision\"}"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void recordsApiReconciliationRefundWithoutChangingAnUnpaidOrder() throws Exception {
+        var fixture = reconciliationCase(Source.API, "AMOUNT_MISMATCH");
+        String adminToken = accessTokenForRole(UserRole.ADMIN);
+        String path = "/api/v1/admin/payments/sepay/reconciliation/API/" + fixture.transactionId() + "/resolve";
+        mockMvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"REFUND_RECORDED\",\"note\":\"Bank refund sent\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(path).header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"REFUND_RECORDED\",\"note\":\"Bank refund sent\",\"reference\":\"BANK-REF-001\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reference").value("BANK-REF-001"));
+        assertThat(shopOrderRepository.findById(fixture.order().getId()).orElseThrow().getPaymentStatus().name())
+                .isEqualTo("UNPAID");
+        assertThat(jdbcTemplate.queryForObject("SELECT outcome FROM sepay_api_transactions WHERE transaction_id = ?",
+                String.class, fixture.transactionId())).isEqualTo("RESOLVED");
+    }
+
+    @Test
+    void reconciliationCannotOverrideWrongAmountsOrResolveMissingTransactions() throws Exception {
+        var fixture = reconciliationCase(Source.WEBHOOK, "AMOUNT_MISMATCH");
+        jdbcTemplate.update("UPDATE sepay_webhook_transactions SET amount = 1 WHERE transaction_id = ?", fixture.transactionId());
+        String adminToken = accessTokenForRole(UserRole.ADMIN);
+        String base = "/api/v1/admin/payments/sepay/reconciliation/WEBHOOK/";
+        mockMvc.perform(post(base + fixture.transactionId() + "/resolve")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"CONFIRM_PAYMENT\",\"note\":\"Checked\"}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(base + "9223372036854775807/resolve")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"DISMISS\",\"note\":\"Checked\"}"))
+                .andExpect(status().isNotFound());
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM sepay_reconciliation_resolutions WHERE source = 'WEBHOOK' AND transaction_id = ?
+                """, Integer.class, fixture.transactionId())).isZero();
+    }
+
+    @Test
+    void concurrentReconciliationRetriesApplyPaymentOnlyOnce() throws Exception {
+        var fixture = reconciliationCase(Source.API, "ORDER_NOT_PAYABLE");
+        UUID adminId = UUID.fromString(jwtDecoder.decode(accessTokenForRole(UserRole.ADMIN)).getSubject());
+        var request = new ResolveSepayReconciliationRequest(Action.CONFIRM_PAYMENT, null, "Verified incoming transfer", null);
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> {
+                await(barrier);
+                return sepayReconciliationService.resolve(Source.API, fixture.transactionId(), adminId, request);
+            });
+            var second = executor.submit(() -> {
+                await(barrier);
+                return sepayReconciliationService.resolve(Source.API, fixture.transactionId(), adminId, request);
+            });
+            assertThat(first.get(15, TimeUnit.SECONDS)).isEqualTo(second.get(15, TimeUnit.SECONDS));
+        }
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM tracking_events WHERE order_id = ? AND status = 'PAYMENT_CONFIRMED'
+                """, Integer.class, uuidBytes(fixture.order().getId()))).isEqualTo(1);
+        assertThat(orderEmailCount(fixture.order().getId(), "PAYMENT_CONFIRMED")).isEqualTo(1);
+    }
+
+    private ReconciliationCase reconciliationCase(Source source, String reason) {
+        User user = userRepository.saveAndFlush(User.createCustomer(
+                "reconciliation-" + UUID.randomUUID() + "@example.com", PASSWORD_HASH, "Reconciliation buyer", null));
+        ShopOrder order = shopOrderRepository.saveAndFlush(ShopOrder.create(user.getId(), new BigDecimal("130000.00"),
+                PaymentMethod.SEPAY, "12 Test Street", "0900000000", null));
+        var payment = sepayPaymentService.create(order);
+        String transactionId = source == Source.API ? UUID.randomUUID().toString()
+                : Long.toString(java.util.concurrent.ThreadLocalRandom.current().nextLong(1000000, Long.MAX_VALUE));
+        String table = source == Source.API ? "sepay_api_transactions" : "sepay_webhook_transactions";
+        jdbcTemplate.update("""
+                INSERT INTO %s (transaction_id, payment_code, order_id, account_number, amount, outcome, reason, received_at)
+                VALUES (?, ?, ?, '1017588888', 130000, 'RECONCILIATION_REQUIRED', ?, UTC_TIMESTAMP(6))
+                """.formatted(table), transactionId, payment.paymentCode(),
+                "UNKNOWN_CODE".equals(reason) ? null : uuidBytes(order.getId()), reason);
+        return new ReconciliationCase(order, transactionId);
+    }
+
+    private record ReconciliationCase(ShopOrder order, String transactionId) {}
 
     @Test
     void reportsPaidRevenueOrderCountsAndBestSellersForAdmins() throws Exception {
@@ -2655,7 +3563,9 @@ class LyraShopApplicationTests {
                 .path("id")
                 .asText();
         mockMvc.perform(put("/api/v1/orders/{id}/cancel", cancelledOrderId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + cancellingToken))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + cancellingToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Customer changed their mind\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
 
@@ -2667,7 +3577,7 @@ class LyraShopApplicationTests {
         var after = objectMapper.readTree(afterResult.getResponse().getContentAsByteArray());
 
         assertThat(after.path("revenue").path("paidTotal").decimalValue())
-                .isEqualByComparingTo(before.path("revenue").path("paidTotal").decimalValue().add(new BigDecimal("110.00")));
+                .isEqualByComparingTo(before.path("revenue").path("paidTotal").decimalValue().add(new BigDecimal("30110.00")));
         assertThat(after.path("revenue").path("paidOrderCount").asLong())
                 .isEqualTo(before.path("revenue").path("paidOrderCount").asLong() + 1);
         assertThat(after.path("orders").path("total").asLong())
@@ -2722,7 +3632,7 @@ class LyraShopApplicationTests {
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.items[0].quantity").value(2))
                 .andExpect(jsonPath("$.items[0].sku").value(variant.getSku()))
-                .andExpect(jsonPath("$.totalAmount").value(110.00));
+                .andExpect(jsonPath("$.totalAmount").value(30110.00));
         mockMvc.perform(post("/api/v1/cart/items")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -2970,8 +3880,8 @@ class LyraShopApplicationTests {
         assertThat(MYSQL.isRunning()).isTrue();
         assertThat(jdbcTemplate.queryForObject("SELECT 1", Integer.class)).isEqualTo(1);
         assertThat(currentMigration).isNotNull();
-        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("9"));
-        assertThat(currentMigration.getDescription()).isEqualTo("allow vnpay payment method");
+        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("49"));
+        assertThat(currentMigration.getDescription()).isEqualTo("deduplicate order notification emails");
         assertThat(currentMigration.getState()).isEqualTo(MigrationState.SUCCESS);
         assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
         assertThat(flyway.migrate().migrationsExecuted).isZero();

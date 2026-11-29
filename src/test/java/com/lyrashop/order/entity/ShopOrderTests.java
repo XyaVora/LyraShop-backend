@@ -46,11 +46,11 @@ class ShopOrderTests {
     }
 
     @Test
-    void marksVnPayOrdersPaidUntilCancelled() {
+    void marksOnlineOrdersPaidUntilCancelled() {
         ShopOrder order = ShopOrder.create(
                 UUID.randomUUID(),
                 new BigDecimal("10.00"),
-                PaymentMethod.VNPAY,
+                PaymentMethod.SEPAY,
                 "12 Test Street",
                 "0900000000",
                 null
@@ -61,7 +61,7 @@ class ShopOrderTests {
         ShopOrder cancelled = ShopOrder.create(
                 UUID.randomUUID(),
                 new BigDecimal("10.00"),
-                PaymentMethod.VNPAY,
+                PaymentMethod.SEPAY,
                 "12 Test Street",
                 "0900000000",
                 null
@@ -115,7 +115,7 @@ class ShopOrderTests {
     @Test
     void requiresOnlinePaymentBeforeOrderConfirmationButAllowsCod() {
         ShopOrder online = ShopOrder.create(
-                UUID.randomUUID(), new BigDecimal("10000.00"), PaymentMethod.VNPAY,
+                UUID.randomUUID(), new BigDecimal("10000.00"), PaymentMethod.SEPAY,
                 "12 Test Street", "0900000000", null
         );
         assertThatThrownBy(() -> online.transitionTo(OrderStatus.CONFIRMED))
@@ -150,6 +150,42 @@ class ShopOrderTests {
         assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCELLED);
         assertThat(order.getCancellationReason()).isEqualTo("Đơn hàng tự động hết hạn");
         assertThat(order.getExpiresAt()).isNull();
+    }
+
+    @Test
+    void receivingSepayPaymentRemovesTheReservationDeadline() {
+        ShopOrder order = ShopOrder.create(UUID.randomUUID(), new BigDecimal("10000.00"), PaymentMethod.SEPAY,
+                "12 Test Street", "0900000000", null);
+        Instant deadline = Instant.now().plusSeconds(60);
+        order.assignExpiration(deadline);
+        order.markPaid();
+
+        assertThat(order.getExpiresAt()).isNull();
+        assertThat(order.isExpired(deadline.plusSeconds(86400))).isFalse();
+        assertThatThrownBy(() -> order.expire(deadline.plusSeconds(86400)))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void aLegacyPaidOrderCannotExpireEvenIfItStillHasADeadline() {
+        ShopOrder order = ShopOrder.create(UUID.randomUUID(), new BigDecimal("10000.00"), PaymentMethod.SEPAY,
+                "12 Test Street", "0900000000", null);
+        order.markPaid();
+        order.assignExpiration(Instant.now().minusSeconds(60));
+
+        assertThat(order.isExpired(Instant.now())).isFalse();
+        order.transitionTo(OrderStatus.CONFIRMED);
+        assertThat(order.getExpiresAt()).isNull();
+    }
+
+    @Test
+    void anOverdueCodOrderCannotBeConfirmedBeforeTheExpirationSweep() {
+        ShopOrder order = ShopOrder.create(UUID.randomUUID(), new BigDecimal("10000.00"), PaymentMethod.COD,
+                "12 Test Street", "0900000000", null);
+        order.assignExpiration(Instant.now().minusSeconds(1));
+        assertThatThrownBy(() -> order.transitionTo(OrderStatus.CONFIRMED))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
     }
 
     @Test

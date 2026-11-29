@@ -31,7 +31,6 @@ import com.lyrashop.catalog.variant.entity.InventoryAdjustment;
 import com.lyrashop.catalog.variant.service.VariantNotFoundException;
 import com.lyrashop.order.dto.CreateOrderRequest;
 import com.lyrashop.order.dto.OrderResponse;
-import com.lyrashop.order.dto.VnpayIpnResponse;
 import com.lyrashop.order.dto.ReturnRequest;
 import com.lyrashop.order.dto.ReturnRequestResponse;
 import com.lyrashop.order.dto.RefundOrderRequest;
@@ -46,6 +45,7 @@ import com.lyrashop.order.repository.CustomerReturnEvidenceRepository;
 import com.lyrashop.order.repository.OrderRefundRepository;
 import com.lyrashop.order.entity.OrderItem;
 import com.lyrashop.order.entity.OrderStatus;
+import com.lyrashop.order.entity.DeliveryAction;
 import com.lyrashop.order.entity.PaymentMethod;
 import com.lyrashop.order.entity.PaymentStatus;
 import com.lyrashop.order.entity.ShopOrder;
@@ -65,7 +65,7 @@ public class OrderService {
     private final ProductVariantRepository variants;
     private final ProductRepository products;
     private final CategoryRepository categories;
-    private final VnpayService vnpay;
+    private final SepayPaymentService sepay;
     private final PromotionService promotions;
     private final VoucherService vouchers;
     private final com.lyrashop.order.repository.TrackingEventRepository trackingEvents;
@@ -77,6 +77,7 @@ public class OrderService {
     private final OrderProperties orderProperties;
     private final OrderRefundRepository refunds;
     private final InventoryAdjustmentRepository inventoryAdjustments;
+    private final OrderActivityService activity;
 
     public OrderService(
             ShopOrderRepository orders,
@@ -85,7 +86,7 @@ public class OrderService {
             ProductVariantRepository variants,
             ProductRepository products,
             CategoryRepository categories,
-            VnpayService vnpay,
+            SepayPaymentService sepay,
             PromotionService promotions,
             VoucherService vouchers,
             com.lyrashop.order.repository.TrackingEventRepository trackingEvents,
@@ -96,7 +97,8 @@ public class OrderService {
             ReturnEvidenceUploadService evidenceUploads,
             OrderProperties orderProperties,
             OrderRefundRepository refunds,
-            InventoryAdjustmentRepository inventoryAdjustments
+            InventoryAdjustmentRepository inventoryAdjustments,
+            OrderActivityService activity
     ) {
         this.orders = orders;
         this.carts = carts;
@@ -104,7 +106,7 @@ public class OrderService {
         this.variants = variants;
         this.products = products;
         this.categories = categories;
-        this.vnpay = vnpay;
+        this.sepay = sepay;
         this.promotions = promotions;
         this.vouchers = vouchers;
         this.trackingEvents = trackingEvents;
@@ -116,19 +118,19 @@ public class OrderService {
         this.orderProperties = orderProperties;
         this.refunds = refunds;
         this.inventoryAdjustments = inventoryAdjustments;
+        this.activity = activity;
     }
 
     @Transactional
-    public OrderResponse create(UUID userId, CreateOrderRequest request, String clientIp, String rawIdempotencyKey) {
+    public OrderResponse create(UUID userId, CreateOrderRequest request, String rawIdempotencyKey) {
         String idempotencyKey = normalizeIdempotencyKey(rawIdempotencyKey);
         if (idempotencyKey != null) {
             ShopOrder existing = orders.findByUserIdAndIdempotencyKey(userId, idempotencyKey).orElse(null);
             if (existing != null) {
-                return existing.getPaymentMethod() == PaymentMethod.VNPAY
-                        && existing.getPaymentStatus() != PaymentStatus.PAID
-                        && existing.getStatus() != OrderStatus.CANCELLED
-                        ? OrderResponse.from(existing, vnpay.paymentUrl(existing, clientIp))
-                        : OrderResponse.from(existing);
+                if (existing.getPaymentMethod() == PaymentMethod.SEPAY) {
+                    return OrderResponse.from(existing, sepay.detailsFor(existing));
+                }
+                return OrderResponse.from(existing);
             }
         }
         PaymentMethod paymentMethod;
@@ -137,7 +139,7 @@ public class OrderService {
         } catch (IllegalArgumentException exception) {
             throw new InvalidPaymentMethodException();
         }
-        if (paymentMethod == PaymentMethod.VNPAY && !vnpay.enabled()) {
+        if (paymentMethod == PaymentMethod.SEPAY && !sepay.enabled()) {
             throw new InvalidPaymentMethodException();
         }
         Cart cart = carts.findByUserId(userId).orElseThrow(EmptyCartException::new);
@@ -157,9 +159,8 @@ public class OrderService {
                 request.note()
         );
         order.assignIdempotencyKey(idempotencyKey);
-        order.assignExpiration(Instant.now().plus(paymentMethod == PaymentMethod.VNPAY
-                ? orderProperties.onlinePaymentTtl()
-                : orderProperties.confirmationTtl()));
+        order.assignExpiration(Instant.now().plus(paymentMethod == PaymentMethod.SEPAY
+                ? orderProperties.sepayPaymentTtl() : orderProperties.confirmationTtl()));
         for (CartItem item : items) {
             ProductVariant variant = variants.findForStockUpdate(item.getVariantId())
                     .orElseThrow(VariantNotFoundException::new);
@@ -201,6 +202,9 @@ public class OrderService {
         order.assignGift(request.giftWrap(), request.giftMessage());
         order.assignPricing(subtotal, discount, voucher.shippingFee(), giftWrapFee, total, voucher.code());
         order.applyLoyalty(request.loyaltyCoins());
+        if (paymentMethod != PaymentMethod.COD && order.getTotalAmount().signum() <= 0) {
+            throw new InvalidPaymentMethodException();
+        }
         ShopOrder saved = orders.saveAndFlush(order);
         for (OrderItem item : saved.getItems()) {
             ProductVariant variant = variants.findById(item.getVariantId()).orElseThrow(VariantNotFoundException::new);
@@ -213,44 +217,10 @@ public class OrderService {
         recordTracking(saved.getId(), "ORDER_PLACED", "Đơn hàng đã được tiếp nhận", null);
         vouchers.recordRedemption(userId, voucher.code(), saved.getId());
         cartItems.deleteAllByCartId(cart.getId());
-        if (paymentMethod == PaymentMethod.VNPAY) {
-            return OrderResponse.from(saved, vnpay.paymentUrl(saved, clientIp));
+        if (paymentMethod == PaymentMethod.SEPAY) {
+            return OrderResponse.from(saved, sepay.create(saved));
         }
         return OrderResponse.from(saved);
-    }
-
-    @Transactional
-    public VnpayIpnResponse confirmVnpay(Map<String, String> params) {
-        if (!vnpay.signatureMatches(params)) {
-            return VnpayIpnResponse.invalidSignature();
-        }
-        UUID orderId;
-        try {
-            orderId = VnpayService.orderId(params.get("vnp_TxnRef"));
-        } catch (OrderNotFoundException exception) {
-            return VnpayIpnResponse.orderNotFound();
-        }
-        ShopOrder order = orders.findForUpdate(orderId).orElse(null);
-        if (order == null || order.getPaymentMethod() != PaymentMethod.VNPAY) {
-            return VnpayIpnResponse.orderNotFound();
-        }
-        if (!VnpayService.vndAmount(order.getTotalAmount()).equals(params.get("vnp_Amount"))) {
-            return VnpayIpnResponse.invalidAmount();
-        }
-        if (order.getPaymentStatus() == PaymentStatus.PAID) {
-            return VnpayIpnResponse.alreadyConfirmed();
-        }
-        if (!"00".equals(params.get("vnp_ResponseCode"))) {
-            return VnpayIpnResponse.confirmSuccess();
-        }
-        try {
-            order.markPaid();
-        } catch (IllegalStateException exception) {
-            return VnpayIpnResponse.orderNotFound();
-        }
-        order.assignExpiration(Instant.now().plus(orderProperties.confirmationTtl()));
-        orders.saveAndFlush(order);
-        return VnpayIpnResponse.confirmSuccess();
     }
 
     @Transactional(readOnly = true)
@@ -262,8 +232,9 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public OrderResponse getForUser(UUID userId, UUID orderId) {
-        return OrderResponse.from(orders.findByIdAndUserId(orderId, userId)
-                .orElseThrow(OrderNotFoundException::new));
+        ShopOrder order = orders.findByIdAndUserId(orderId, userId)
+                .orElseThrow(OrderNotFoundException::new);
+        return OrderResponse.from(order, sepay.detailsFor(order));
     }
 
     @Transactional(readOnly = true)
@@ -305,7 +276,8 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public OrderResponse get(UUID orderId) {
-        return OrderResponse.from(orders.findById(orderId).orElseThrow(OrderNotFoundException::new));
+        ShopOrder order = orders.findById(orderId).orElseThrow(OrderNotFoundException::new);
+        return OrderResponse.from(order, sepay.detailsFor(order));
     }
 
     @Transactional
@@ -354,19 +326,6 @@ public class OrderService {
         loyalty.awardDeliveredOrder(saved);
         recordTracking(orderId, "DELIVERED", "Khách hàng đã xác nhận nhận hàng", null);
         return OrderResponse.from(saved);
-    }
-
-    @Transactional
-    public OrderResponse retryPayment(UUID userId, UUID orderId, String clientIp) {
-        ShopOrder order = orders.findForUpdateByUser(orderId, userId)
-                .orElseThrow(OrderNotFoundException::new);
-        if (order.getPaymentMethod() != PaymentMethod.VNPAY
-                || order.getPaymentStatus() == PaymentStatus.PAID
-                || order.getStatus() == OrderStatus.CANCELLED
-                || order.getStatus() == OrderStatus.DELIVERED) {
-            throw new InvalidOrderStatusException();
-        }
-        return OrderResponse.from(order, vnpay.paymentUrl(order, clientIp));
     }
 
     @Transactional
@@ -530,7 +489,8 @@ public class OrderService {
                 && !"PARTIALLY_REFUNDED".equals(returnRequest.getStatus())) {
             throw new InvalidOrderStatusException();
         }
-        if (!returnRefund && order.getStatus() != OrderStatus.CANCELLED) {
+        if (!returnRefund && order.getStatus() != OrderStatus.CANCELLED
+                && order.getStatus() != OrderStatus.RETURNED_TO_SHOP) {
             throw new InvalidOrderStatusException();
         }
         if (order.getPaymentStatus() != PaymentStatus.PAID || refunds.existsByReference(refundRequest.reference())) {
@@ -538,7 +498,9 @@ public class OrderService {
         }
         BigDecimal alreadyRefunded = refunds.sumAmountByOrderId(orderId);
         BigDecimal orderRemaining = order.getTotalAmount().subtract(alreadyRefunded);
-        BigDecimal returnLimit = returnRefund ? returnRefundLimit(order, returnRequest) : order.getTotalAmount();
+        BigDecimal returnLimit = returnRefund
+                ? returnRefundLimit(order, returnItems.findAllByReturnRequestIdOrderByIdAsc(returnRequest.getId()))
+                : order.getTotalAmount();
         BigDecimal returnRemaining = returnLimit.subtract(alreadyRefunded);
         BigDecimal maximum = orderRemaining.min(returnRemaining);
         if (refundRequest.amount().compareTo(maximum) > 0) throw new InvalidOrderStatusException();
@@ -575,6 +537,12 @@ public class OrderService {
     public OrderResponse updateTracking(UUID orderId, String carrier, String code, String url,
             java.time.Instant estimatedDeliveryAt) {
         ShopOrder order = orders.findForUpdate(orderId).orElseThrow(OrderNotFoundException::new);
+        if (java.util.Objects.equals(order.getShippingCarrier(), carrier)
+                && java.util.Objects.equals(order.getTrackingCode(), code)
+                && java.util.Objects.equals(order.getTrackingUrl(), url)
+                && java.util.Objects.equals(order.getEstimatedDeliveryAt(), estimatedDeliveryAt)) {
+            return OrderResponse.from(order);
+        }
         order.assignTracking(carrier, code, url, estimatedDeliveryAt);
         ShopOrder saved = orders.saveAndFlush(order);
         recordTracking(orderId, "TRACKING_ASSIGNED", "Đã cập nhật mã vận đơn " + code, carrier);
@@ -614,6 +582,52 @@ public class OrderService {
     }
 
     @Transactional
+    public OrderResponse confirmSepayPayment(UUID orderId) {
+        ShopOrder order = orders.findForUpdate(orderId).orElseThrow(OrderNotFoundException::new);
+        Instant now = Instant.now();
+        if (order.getPaymentMethod() != PaymentMethod.SEPAY
+                || order.getStatus() != OrderStatus.PENDING
+                || order.getPaymentStatus() != PaymentStatus.UNPAID
+                || order.isExpired(now)) {
+            throw new InvalidOrderStatusException();
+        }
+        order.markPaid();
+        ShopOrder saved = orders.saveAndFlush(order);
+        recordTracking(orderId, "PAYMENT_CONFIRMED", "Chuyển khoản SePay đã được quản trị viên xác nhận", null);
+        return OrderResponse.from(saved);
+    }
+
+    @Transactional
+    public OrderResponse updateDelivery(UUID orderId, DeliveryAction action, String reason) {
+        ShopOrder order = orders.findForUpdate(orderId).orElseThrow(OrderNotFoundException::new);
+        try {
+            switch (action) {
+                case FAIL -> order.reportDeliveryFailure(reason);
+                case RETRY -> order.retryDelivery(reason);
+                case RETURN_TO_SHOP -> order.startReturnToShop(reason);
+                case RECEIVE_RETURN -> order.receiveReturnedShipment(reason);
+            }
+        } catch (IllegalStateException exception) {
+            throw new InvalidOrderStatusException();
+        }
+        if (action == DeliveryAction.RECEIVE_RETURN) {
+            restoreStock(order, "SHIPMENT_RETURN_RECEIVED", "Kho nhận lại hàng do giao thất bại");
+            vouchers.release(orderId);
+            loyalty.refundCancelledOrder(order);
+        }
+        String description = switch (action) {
+            case FAIL -> "Giao hàng thất bại: ";
+            case RETRY -> "Đơn hàng được giao lại: ";
+            case RETURN_TO_SHOP -> "Hàng đang hoàn về shop: ";
+            case RECEIVE_RETURN -> "Kho đã nhận lại hàng do giao thất bại: ";
+        };
+        ShopOrder saved = orders.saveAndFlush(order);
+        recordTracking(orderId, action == DeliveryAction.RETRY ? "DELIVERY_RETRY" : saved.getStatus().name(),
+                description + reason.strip(), saved.getShippingCarrier());
+        return OrderResponse.from(saved);
+    }
+
+    @Transactional
     public void expirePending(UUID orderId, Instant now) {
         ShopOrder order = orders.findForUpdate(orderId).orElse(null);
         if (order == null || !order.isExpired(now)) return;
@@ -648,23 +662,26 @@ public class OrderService {
                 returnEvidence.findAllByReturnRequestIdOrderByIdAsc(request.getId()));
     }
 
-    private BigDecimal returnRefundLimit(ShopOrder order, CustomerReturnRequest request) {
+    static BigDecimal returnRefundLimit(ShopOrder order, List<CustomerReturnItem> returnedItems) {
         Map<Long, OrderItem> byId = new HashMap<>();
         order.getItems().forEach(item -> byId.put(item.getId(), item));
-        BigDecimal selectedGross = BigDecimal.ZERO;
-        for (CustomerReturnItem returned : returnItems.findAllByReturnRequestIdOrderByIdAsc(request.getId())) {
+        BigDecimal discountedSubtotal = order.getItems().stream()
+                .map(OrderItem::getSubtotal)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal selectedAmount = BigDecimal.ZERO;
+        for (CustomerReturnItem returned : returnedItems) {
             OrderItem item = byId.get(returned.getOrderItemId());
             if (item == null) throw new InvalidOrderStatusException();
-            selectedGross = selectedGross.add(item.getUnitPrice().multiply(BigDecimal.valueOf(returned.getQuantity())));
+            selectedAmount = selectedAmount.add(item.getUnitPrice().multiply(BigDecimal.valueOf(returned.getQuantity())));
         }
-        if (order.getSubtotalAmount().signum() <= 0) return BigDecimal.ZERO.setScale(2);
+        if (discountedSubtotal.signum() <= 0) return BigDecimal.ZERO.setScale(2);
         BigDecimal merchandiseNet = order.getTotalAmount()
                 .subtract(order.getShippingFee())
                 .subtract(order.getGiftWrapFee())
                 .max(BigDecimal.ZERO);
-        return selectedGross.multiply(merchandiseNet)
-                .divide(order.getSubtotalAmount(), 2, RoundingMode.HALF_UP)
-                .min(order.getTotalAmount());
+        return selectedAmount.multiply(merchandiseNet)
+                .divide(discountedSubtotal, 2, RoundingMode.HALF_UP)
+                .min(merchandiseNet);
     }
 
     private static String decisionDescription(String action, String note) {
@@ -672,9 +689,7 @@ public class OrderService {
     }
 
     private void recordTracking(UUID orderId, String status, String description, String location) {
-        trackingEvents.save(new com.lyrashop.order.entity.TrackingEvent(
-                orderId, status, description, location, Instant.now()
-        ));
+        activity.record(orders.findById(orderId).orElseThrow(OrderNotFoundException::new), status, description, location);
     }
 
     private static Map<String, Object> trackingEventResponse(com.lyrashop.order.entity.TrackingEvent event) {

@@ -35,6 +35,9 @@ spring:
     properties:
       mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
       mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+      mail.smtp.connectiontimeout: ${MAIL_CONNECTION_TIMEOUT:5000}
+      mail.smtp.timeout: ${MAIL_READ_TIMEOUT:5000}
+      mail.smtp.writetimeout: ${MAIL_WRITE_TIMEOUT:5000}
 
 server:
   port: ${SERVER_PORT:8080}
@@ -50,12 +53,13 @@ app:
     max-bytes: ${UPLOAD_MAX_BYTES:2097152}
     cleanup-delay: ${UPLOAD_CLEANUP_DELAY:10m}
     cleanup-initial-delay: ${UPLOAD_CLEANUP_INITIAL_DELAY:1m}
-  vnpay:
-    tmn-code: ${VNPAY_TMN_CODE:}
-    hash-secret: ${VNPAY_HASH_SECRET:}
-    pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
-    return-url: ${VNPAY_RETURN_URL:}
-    ipn-url: ${VNPAY_IPN_URL:}
+  sepay:
+    bank-code: ${SEPAY_BANK_CODE:}
+    account-number: ${SEPAY_ACCOUNT_NUMBER:}
+    account-name: ${SEPAY_ACCOUNT_NAME:}
+    webhook-secret: ${SEPAY_WEBHOOK_SECRET:}
+    api-token: ${SEPAY_API_TOKEN:}
+    api-mode: ${SEPAY_API_MODE:}
   bootstrap:
     admin:
       email: ${BOOTSTRAP_ADMIN_EMAIL:}
@@ -92,10 +96,14 @@ app:
     from-address: ${NEWSLETTER_FROM:no-reply@lyrashop.local}
     confirmation-ttl: ${NEWSLETTER_CONFIRMATION_TTL:24h}
   order:
-    online-payment-ttl: ${ORDER_ONLINE_PAYMENT_TTL:30m}
     confirmation-ttl: ${ORDER_CONFIRMATION_TTL:24h}
+    sepay-payment-ttl: ${ORDER_SEPAY_PAYMENT_TTL:30m}
     expiration-sweep-delay: ${ORDER_EXPIRATION_SWEEP_DELAY:1m}
     expiration-sweep-initial-delay: ${ORDER_EXPIRATION_SWEEP_INITIAL_DELAY:30s}
+  order-notifications:
+    enabled: ${ORDER_EMAIL_ENABLED:true}
+    frontend-url: ${ORDER_EMAIL_FRONTEND_URL:http://localhost:3000}
+    from-address: ${ORDER_EMAIL_FROM:no-reply@lyrashop.local}
   mail-outbox:
     sweep-delay: ${MAIL_OUTBOX_SWEEP_DELAY:30s}
     initial-delay: ${MAIL_OUTBOX_INITIAL_DELAY:5s}
