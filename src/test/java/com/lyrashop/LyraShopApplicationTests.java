@@ -203,6 +203,9 @@ class LyraShopApplicationTests {
     private ShopOrderRepository shopOrderRepository;
 
     @Autowired
+    private com.lyrashop.dashboard.service.DashboardService dashboardService;
+
+    @Autowired
     private com.lyrashop.order.service.OrderExpirationJob orderExpirationJob;
 
     @Autowired
@@ -3472,6 +3475,175 @@ class LyraShopApplicationTests {
     private record ReconciliationCase(ShopOrder order, String transactionId) {}
 
     @Test
+    @Transactional
+    void reportAllocatesVoucherAndLoyaltyDiscountsWithoutLosingCents() {
+        var fixture = reportOrder("2.99", "0.00", "0.00", new String[] {"1.00","1.00","1.00"}, new int[] {1,1,1},
+                Instant.parse("2040-03-10T01:00:00Z"));
+        jdbcTemplate.update("""
+                UPDATE orders SET loyalty_coins_used = 1, loyalty_discount_amount = 1,
+                    discount_amount = discount_amount + 1, total_amount = total_amount - 1 WHERE id = ?
+                """, uuidBytes(fixture.order().getId()));
+        var report = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        assertThat(report.bestSellers()).hasSize(3);
+        assertThat(report.bestSellers().stream().map(com.lyrashop.dashboard.dto.DashboardBestSellerResponse::revenue)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo("1.99");
+        assertThat(report.bestSellers()).extracting(row -> row.revenue().toPlainString())
+                .containsExactlyInAnyOrder("0.67", "0.66", "0.66");
+        assertThat(report.revenue().paidTotal()).isEqualByComparingTo("1.99");
+        assertThat(report.summary().paidOrderCount()).isEqualTo(1);
+    }
+
+    @Test
+    @Transactional
+    void reportSubtractsReceivedUnitsAndAllocatesPartialRefundsToTheReturnedProduct() {
+        var fixture = reportOrder("280.00", "30.00", "10.00", new String[] {"100.00","100.00"}, new int[] {2,1},
+                Instant.parse("2040-03-10T01:00:00Z"));
+        var order = fixture.order();
+        UUID requestId = addReportReturn(order, "APPROVED", new int[] {1,0});
+        var initial = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        assertThat(initial.bestSellers().stream().filter(row -> row.productId().equals(fixture.products().getFirst())).findFirst().orElseThrow().quantitySold())
+                .isEqualTo(2);
+        jdbcTemplate.update("UPDATE customer_return_requests SET status = 'RECEIVED' WHERE id = ?", uuidBytes(requestId));
+        var received = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        assertThat(received.bestSellers().stream().filter(row -> row.productId().equals(fixture.products().getFirst())).findFirst().orElseThrow().quantitySold())
+                .isEqualTo(1);
+        assertThat(received.revenue().paidTotal()).isEqualByComparingTo("280.00");
+        jdbcTemplate.update("UPDATE customer_return_requests SET status = 'PARTIALLY_REFUNDED' WHERE id = ?", uuidBytes(requestId));
+        jdbcTemplate.update("UPDATE orders SET refunded_amount = 40 WHERE id = ?", uuidBytes(order.getId()));
+        var report = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        var returned = report.bestSellers().stream().filter(row -> row.productId().equals(fixture.products().getFirst())).findFirst().orElseThrow();
+        var retained = report.bestSellers().stream().filter(row -> row.productId().equals(fixture.products().get(1))).findFirst().orElseThrow();
+        assertThat(returned.quantitySold()).isEqualTo(1);
+        assertThat(returned.revenue()).isEqualByComparingTo("120.00");
+        assertThat(retained.quantitySold()).isEqualTo(1);
+        assertThat(retained.revenue()).isEqualByComparingTo("80.00");
+        assertThat(report.summary().grossPaidTotal()).isEqualByComparingTo("280.00");
+        assertThat(report.summary().refundedTotal()).isEqualByComparingTo("40.00");
+        assertThat(report.revenue().paidTotal()).isEqualByComparingTo("240.00");
+        assertThat(report.series().getFirst().paidTotal()).isEqualByComparingTo("240.00");
+    }
+
+    @Test
+    @Transactional
+    void fullReturnsRemoveProductsButRetainedFeesRemainVisibleUntilRefunded() {
+        var fixture = reportOrder("280.00", "30.00", "10.00", new String[] {"100.00","100.00"}, new int[] {2,1},
+                Instant.parse("2040-03-10T01:00:00Z"));
+        addReportReturn(fixture.order(), "REFUNDED", new int[] {2,1});
+        jdbcTemplate.update("UPDATE orders SET refunded_amount = 240 WHERE id = ?", uuidBytes(fixture.order().getId()));
+        var report = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        assertThat(report.bestSellers()).isEmpty();
+        assertThat(report.revenue().paidTotal()).isEqualByComparingTo("40.00");
+        jdbcTemplate.update("UPDATE orders SET refunded_amount = total_amount, payment_status = 'REFUNDED' WHERE id = ?",
+                uuidBytes(fixture.order().getId()));
+        var fullyRefunded = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        assertThat(fullyRefunded.summary().grossPaidTotal()).isEqualByComparingTo("280.00");
+        assertThat(fullyRefunded.summary().refundedTotal()).isEqualByComparingTo("280.00");
+        assertThat(fullyRefunded.revenue().paidTotal()).isZero();
+        assertThat(fullyRefunded.revenue().paidOrderCount()).isEqualTo(1);
+    }
+
+    @Test
+    @Transactional
+    void reportsUseVietnameseMidnightBoundariesAndFillEmptyDays() {
+        for (String time : List.of("2040-03-09T16:59:59Z", "2040-03-09T17:00:00Z", "2040-03-10T16:59:59Z", "2040-03-10T17:00:00Z")) {
+            reportOrder("10.00", "0.00", "0.00", new String[] {"10.00"}, new int[] {1}, Instant.parse(time));
+        }
+        var legacy = reportOrder("10.00", "0.00", "0.00", new String[] {"10.00"}, new int[] {1}, Instant.parse("2040-03-10T01:00:00Z"));
+        jdbcTemplate.update("UPDATE orders SET paid_at = NULL WHERE id = ?", uuidBytes(legacy.order().getId()));
+        var earlierOrder = reportOrder("10.00", "0.00", "0.00", new String[] {"10.00"}, new int[] {1}, Instant.parse("2040-03-10T01:00:00Z"));
+        jdbcTemplate.update("UPDATE orders SET created_at = ? WHERE id = ?", java.sql.Timestamp.from(Instant.parse("2040-03-09T01:00:00Z")),
+                uuidBytes(earlierOrder.order().getId()));
+        var day = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        assertThat(day.revenue().paidTotal()).isEqualByComparingTo("40.00");
+        assertThat(day.revenue().paidOrderCount()).isEqualTo(4);
+        assertThat(day.orders().total()).isEqualTo(3);
+        assertThat(day.previous().paidTotal()).isEqualByComparingTo("10.00");
+        assertThat(day.previous().totalOrders()).isEqualTo(2);
+        assertThat(day.series()).hasSize(1);
+        var empty = dashboardService.report(java.time.LocalDate.parse("2040-03-12"), java.time.LocalDate.parse("2040-03-14"));
+        assertThat(empty.series()).hasSize(3).allSatisfy(row -> assertThat(row.paidTotal()).isZero());
+        assertThat(empty.summary().averagePaidOrder()).isNull();
+    }
+
+    @Test
+    @Transactional
+    void cancelledAndWarehouseReturnedPaidOrdersAreExcludedFromReportMoney() {
+        for (String status : List.of("CANCELLED", "RETURNED_TO_SHOP")) {
+            var fixture = reportOrder("10.00", "0.00", "0.00", new String[] {"10.00"}, new int[] {1}, Instant.parse("2040-03-10T01:00:00Z"));
+            jdbcTemplate.update("UPDATE orders SET status = ? WHERE id = ?", status, uuidBytes(fixture.order().getId()));
+        }
+        var report = dashboardService.report(java.time.LocalDate.parse("2040-03-10"), java.time.LocalDate.parse("2040-03-10"));
+        assertThat(report.revenue().paidTotal()).isZero();
+        assertThat(report.bestSellers()).isEmpty();
+        assertThat(report.orders().total()).isEqualTo(2);
+    }
+
+    @Test
+    void dashboardReportValidatesDateRangesAndPreservesAuthorization() throws Exception {
+        String admin = accessTokenForRole(UserRole.ADMIN);
+        mockMvc.perform(get("/api/v1/admin/dashboard").param("from", "2040-03-10").param("to", "2040-03-10"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/admin/dashboard").param("from", "2040-03-10").param("to", "2040-03-10")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessTokenForRole(UserRole.CUSTOMER)))
+                .andExpect(status().isForbidden());
+        for (var range : List.of(new String[] {"2040-03-10", "2040-03-09"}, new String[] {"2040-01-01", "2042-01-01"},
+                new String[] {"invalid", "2040-03-10"})) {
+            mockMvc.perform(get("/api/v1/admin/dashboard").param("from", range[0]).param("to", range[1])
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)).andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(get("/api/v1/admin/dashboard").param("from", "2040-03-10")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)).andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/v1/admin/dashboard").param("from", "2040-03-10").param("to", "2040-03-10")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.period.timezone").value("Asia/Ho_Chi_Minh"))
+                .andExpect(jsonPath("$.series.length()").value(1));
+    }
+
+    private ReportFixture reportOrder(String total, String shipping, String gift, String[] prices, int[] quantities, Instant paidAt) {
+        String suffix = UUID.randomUUID().toString();
+        User user = userRepository.saveAndFlush(User.createCustomer("report-" + suffix + "@example.test", PASSWORD_HASH, "Report buyer", null));
+        Category category = categoryRepository.saveAndFlush(Category.create("Report category", "report-" + suffix, null, null));
+        ShopOrder order = ShopOrder.create(user.getId(), new BigDecimal(total), PaymentMethod.COD, "Report address", "0900000000", null);
+        List<UUID> products = new java.util.ArrayList<>();
+        BigDecimal subtotal = BigDecimal.ZERO;
+        for (int index = 0; index < prices.length; index++) {
+            BigDecimal price = new BigDecimal(prices[index]);
+            Product product = productRepository.saveAndFlush(Product.create("Report product " + index, "report-product-" + suffix + "-" + index,
+                    null, price, category.getId()));
+            ProductVariant variant = productVariantRepository.saveAndFlush(ProductVariant.create(product.getId(),
+                    "REPORT-" + suffix + "-" + index, "M", "Black", price, 100));
+            BigDecimal amount = price.multiply(BigDecimal.valueOf(quantities[index]));
+            order.addItem(com.lyrashop.order.entity.OrderItem.snapshot(variant.getId(), product.getId(), product.getName(),
+                    variant.getSku(), "M", "Black", quantities[index], price, amount));
+            subtotal = subtotal.add(amount);
+            products.add(product.getId());
+        }
+        order.assignPricing(subtotal, subtotal.add(new BigDecimal(shipping)).add(new BigDecimal(gift)).subtract(new BigDecimal(total)),
+                new BigDecimal(shipping), new BigDecimal(gift), new BigDecimal(total), null);
+        for (var status : List.of(com.lyrashop.order.entity.OrderStatus.CONFIRMED, com.lyrashop.order.entity.OrderStatus.PROCESSING,
+                com.lyrashop.order.entity.OrderStatus.SHIPPING, com.lyrashop.order.entity.OrderStatus.DELIVERED)) order.transitionTo(status);
+        order = shopOrderRepository.saveAndFlush(order);
+        jdbcTemplate.update("UPDATE orders SET paid_at = ?, created_at = ? WHERE id = ?", java.sql.Timestamp.from(paidAt),
+                java.sql.Timestamp.from(paidAt), uuidBytes(order.getId()));
+        return new ReportFixture(order, products);
+    }
+
+    private UUID addReportReturn(ShopOrder order, String status, int[] quantities) {
+        UUID id = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO customer_return_requests (id, order_id, user_id, status, reason)
+                VALUES (?, ?, ?, ?, 'Report test return')
+                """, uuidBytes(id), uuidBytes(order.getId()), uuidBytes(order.getUserId()), status);
+        for (int index = 0; index < quantities.length; index++) if (quantities[index] > 0) {
+            jdbcTemplate.update("INSERT INTO customer_return_items (return_request_id, order_item_id, quantity) VALUES (?, ?, ?)",
+                    uuidBytes(id), order.getItems().get(index).getId(), quantities[index]);
+        }
+        return id;
+    }
+
+    private record ReportFixture(ShopOrder order, List<UUID> products) {}
+
+    @Test
     void reportsPaidRevenueOrderCountsAndBestSellersForAdmins() throws Exception {
         String suffix = UUID.randomUUID().toString();
         String adminToken = accessTokenForRole(UserRole.ADMIN);
@@ -3880,8 +4052,8 @@ class LyraShopApplicationTests {
         assertThat(MYSQL.isRunning()).isTrue();
         assertThat(jdbcTemplate.queryForObject("SELECT 1", Integer.class)).isEqualTo(1);
         assertThat(currentMigration).isNotNull();
-        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("49"));
-        assertThat(currentMigration.getDescription()).isEqualTo("deduplicate order notification emails");
+        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("50"));
+        assertThat(currentMigration.getDescription()).isEqualTo("dashboard report indexes");
         assertThat(currentMigration.getState()).isEqualTo(MigrationState.SUCCESS);
         assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
         assertThat(flyway.migrate().migrationsExecuted).isZero();

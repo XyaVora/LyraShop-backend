@@ -1,7 +1,7 @@
 # LyraShop database snapshot
 
 This directory is the review/import snapshot derived from the backend's
-Flyway migrations V1-V49. Flyway migrations remain the source of truth for the
+Flyway migrations V1-V50. Flyway migrations remain the source of truth for the
 running application.
 
 ## Files
@@ -21,8 +21,8 @@ disposable inspection database; do not run them against the local Docker
 database managed by Flyway.
 
 Do not baseline a schema-only import. Load `02_seed_data.sql` first, then use
-baseline version 49 only when the backend intentionally points at this
-Workbench database. Otherwise the V1-V49 data migrations are skipped and the
+baseline version 50 only when the backend intentionally points at this
+Workbench database. Otherwise the V1-V50 data migrations are skipped and the
 catalog remains empty.
 
 Regenerate all snapshots after adding a migration:
@@ -52,6 +52,9 @@ the migration does not move stock or change payment status.
 
 V49 adds a unique nullable event key to `email_outbox` for transactional order
 notifications. It preserves existing rows and does not enqueue historical events.
+
+V50 adds order payment/date and creation/date indexes for dashboard reports.
+It does not change existing financial or order data.
 
 | Area | Tables |
 | --- | --- |
@@ -92,5 +95,5 @@ filled by normal application activity.
 - Seeded orders receive the correct `subtotal_amount`, matching the V13
   backfill.
 - Pending seeded orders receive `expires_at`, matching the V22 backfill.
-- All V9-V49 tables, columns, constraints, indexes, and required settings
+- All V9-V50 tables, columns, constraints, indexes, and required settings
   missing from the old V1-V8 snapshot are included.

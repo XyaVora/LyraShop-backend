@@ -14,7 +14,6 @@ import org.springframework.data.repository.query.Param;
 
 import jakarta.persistence.LockModeType;
 
-import com.lyrashop.dashboard.repository.BestSellerProjection;
 import com.lyrashop.dashboard.repository.OrderStatusCount;
 import com.lyrashop.order.entity.ShopOrder;
 
@@ -105,18 +104,4 @@ public interface ShopOrderRepository extends JpaRepository<ShopOrder, UUID>, Jpa
             """)
     List<OrderStatusCount> countGroupedByStatus();
 
-    @Query("""
-            select item.productId as productId,
-                   min(item.productName) as productName,
-                   coalesce(sum(item.quantity), 0) as quantitySold,
-                   coalesce(sum(item.subtotal), 0) as revenue
-            from ShopOrder shopOrder
-            join shopOrder.items item
-            where shopOrder.paymentStatus = com.lyrashop.order.entity.PaymentStatus.PAID
-              and shopOrder.status not in (com.lyrashop.order.entity.OrderStatus.CANCELLED,
-                  com.lyrashop.order.entity.OrderStatus.RETURNED_TO_SHOP)
-            group by item.productId
-            order by sum(item.quantity) desc, sum(item.subtotal) desc, item.productId asc
-            """)
-    List<BestSellerProjection> findBestSellers(Pageable pageable);
 }

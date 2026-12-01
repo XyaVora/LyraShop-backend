@@ -1,4 +1,4 @@
--- Generated from Flyway V1-V49. Do not edit by hand.
+-- Generated from Flyway V1-V50. Do not edit by hand.
 -- MySQL 8.0+. DESTRUCTIVE: recreates the local inspection database.
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
@@ -967,5 +967,14 @@ ALTER TABLE orders ADD CONSTRAINT chk_orders_status CHECK (status IN (
 ALTER TABLE email_outbox
     ADD COLUMN event_key VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NULL,
     ADD CONSTRAINT uk_email_outbox_event UNIQUE (event_key);
+
+
+-- =============================================================================
+-- V50__dashboard_report_indexes - structure
+-- =============================================================================
+
+CREATE INDEX idx_orders_report_payment ON orders (payment_status, paid_at, created_at);
+
+CREATE INDEX idx_orders_report_created ON orders (created_at, id);
 
 SET FOREIGN_KEY_CHECKS = 1;

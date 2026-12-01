@@ -82,7 +82,7 @@ chmod +x scripts/local-up.sh scripts/local-down.sh
 
 The script starts MySQL on `127.0.0.1:3307` (container port `3306`), then runs
 the API with the `dev` profile. On an empty database, Flyway creates
-`flyway_schema_history`, applies V1-V49, and loads the sample catalog.
+`flyway_schema_history`, applies V1-V50, and loads the sample catalog.
 
 - API: `http://127.0.0.1:8080`
 - Readiness: `http://127.0.0.1:8081/actuator/health/readiness`
@@ -157,7 +157,7 @@ cannot be demoted.
 The SQL exports are for inspection or review in a separate MySQL database.
 They are not the normal way to initialize the backend database.
 
-- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V49
+- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V50
   structure. They are destructive: each run drops and recreates
   `lyrashop_db`.
 - `database/02_seed_data.sql` loads the sample users, catalog, orders,
@@ -178,7 +178,7 @@ If the backend must intentionally use a database imported through Workbench,
 run both files first, then establish Flyway history once:
 
 ```powershell
-.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=49"
+.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=50"
 ```
 
 After the baseline succeeds, use the normal command:
@@ -188,7 +188,7 @@ After the baseline succeeds, use the normal command:
 ```
 
 Never baseline a schema-only import before loading `02_seed_data.sql`.
-Baselining tells Flyway to skip V1-V49, including their seed operations; the
+Baselining tells Flyway to skip V1-V50, including their seed operations; the
 result is an empty catalog and missing sample accounts.
 
 Check an imported database with:
@@ -210,7 +210,7 @@ applies `src/main/resources/db/migration` there automatically.
 
 - `Found non-empty schema ... but no schema history table`: either recreate an
   empty database and let Flyway migrate it, or baseline only after a complete
-  V49 Workbench schema-and-seed import.
+  V50 Workbench schema-and-seed import.
 - `Duplicate column name`: an old or partial schema is being reused. Do not
   continue individual `ALTER TABLE` statements; use the current destructive
   snapshot for an inspection database, or reset the Flyway-managed local
@@ -219,7 +219,7 @@ applies `src/main/resources/db/migration` there automatically.
   load `database/02_seed_data.sql` into an intentionally baselined Workbench
   database.
 - `Brand settings are not configured`: V28 repairs the required singleton on
-  Flyway-managed databases. A database snapshot baselined at V49 must have the
+  Flyway-managed databases. A database snapshot baselined at V50 must have the
   seed file loaded before baseline.
 
 ## Authentication API
@@ -422,6 +422,48 @@ spend. Dashboard counts and admin notifications include delivery problems and
 paid warehouse returns awaiting a refund. The storefront shows delivery failure,
 return progress, and the outstanding refund rather than asking for payment again.
 V48 adds the delivery fields and allowed states without changing existing orders.
+
+## Dashboard revenue reports
+
+`GET /api/v1/admin/dashboard` accepts optional paired `from` and `to` dates,
+for example `?from=2026-11-01&to=2026-11-30`. Both dates are inclusive calendar
+days in `Asia/Ho_Chi_Minh`; choose 1–366 days. Missing, reversed, or invalid
+ranges return `400`. Omitting both dates keeps the all-time report.
+The existing ADMIN, ORDER_MANAGER, and SUPPORT permissions apply.
+
+`summary` contains net `paidTotal`, `grossPaidTotal`, `refundedTotal`,
+`paidOrderCount`, `averagePaidOrder`, `completionRate`, and `totalOrders`.
+Filtered reports also include `period`, an equally long `previous` summary,
+and a daily `series` with zero rows for days without payments. Each series row
+has `date`, `paidTotal`, `grossPaidTotal`, and `refundedTotal`.
+The existing `revenue`, `orders`, and `bestSellers` fields remain available.
+
+Money and best sellers use `paid_at`, falling back to `created_at` for legacy
+paid orders without a payment timestamp. Order status counts and delivery
+completion use `created_at`. A later refund restates the original payment
+period; this report does not group cash movements by refund date.
+
+Gross totals include PAID and REFUNDED orders. Net totals subtract recorded
+refunds, capped at the order total; cancelled and warehouse-returned shipments
+are excluded entirely. Net totals include shipping and gift wrapping. Fully
+refunded eligible orders still count as previously paid, with zero net revenue.
+Averages and completion rates are null when their denominator is zero.
+
+Best sellers rank the top ten products by net units, then net merchandise
+revenue. Units decrease only when a customer return reaches RECEIVED,
+PARTIALLY_REFUNDED, or REFUNDED; requesting or approving a return has no effect.
+Merchandise revenue excludes shipping/gift fees and allocates voucher and coin
+discounts proportionally across the item snapshots. Recorded refunds are
+allocated to returned items by their original item value, with any excess
+redistributed across retained merchandise. Cent rounding preserves the order's
+merchandise total. Products with no net units are omitted. Receiving a return
+does not subtract money until a refund is recorded.
+
+The admin dashboard defaults to the latest 30 Vietnamese calendar days, with
+7/30/90-day shortcuts and a custom range. Its chart, metrics, best sellers, and
+order pipeline use the same report request. The three latest orders are
+explicitly labelled as all-time and fetched separately with pagination.
+V50 adds payment/date and creation/date indexes without changing order data.
 
 ## Transactional order emails
 
