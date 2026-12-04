@@ -1,6 +1,7 @@
 package com.lyrashop.cart.controller;
 
 import java.util.UUID;
+import java.util.List;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.lyrashop.cart.dto.AddCartItemRequest;
@@ -38,8 +40,9 @@ public class CartController {
 
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
-    public CartResponse get(Authentication authentication) {
-        return cartService.get(userId(authentication));
+    public CartResponse get(Authentication authentication,
+            @RequestParam(required = false) List<Long> cartItemIds) {
+        return cartService.get(userId(authentication), cartItemIds);
     }
 
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")

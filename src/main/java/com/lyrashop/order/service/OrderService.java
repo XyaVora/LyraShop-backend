@@ -21,6 +21,7 @@ import com.lyrashop.cart.entity.CartItem;
 import com.lyrashop.cart.repository.CartItemRepository;
 import com.lyrashop.cart.repository.CartRepository;
 import com.lyrashop.cart.service.InsufficientStockException;
+import com.lyrashop.cart.service.CartSelection;
 import com.lyrashop.catalog.category.repository.CategoryRepository;
 import com.lyrashop.catalog.product.entity.Product;
 import com.lyrashop.catalog.product.repository.ProductRepository;
@@ -78,6 +79,7 @@ public class OrderService {
     private final OrderRefundRepository refunds;
     private final InventoryAdjustmentRepository inventoryAdjustments;
     private final OrderActivityService activity;
+    private final CheckoutCartService checkoutCart;
 
     public OrderService(
             ShopOrderRepository orders,
@@ -98,7 +100,8 @@ public class OrderService {
             OrderProperties orderProperties,
             OrderRefundRepository refunds,
             InventoryAdjustmentRepository inventoryAdjustments,
-            OrderActivityService activity
+            OrderActivityService activity,
+            CheckoutCartService checkoutCart
     ) {
         this.orders = orders;
         this.carts = carts;
@@ -119,6 +122,7 @@ public class OrderService {
         this.refunds = refunds;
         this.inventoryAdjustments = inventoryAdjustments;
         this.activity = activity;
+        this.checkoutCart = checkoutCart;
     }
 
     @Transactional
@@ -143,7 +147,8 @@ public class OrderService {
             throw new InvalidPaymentMethodException();
         }
         Cart cart = carts.findByUserId(userId).orElseThrow(EmptyCartException::new);
-        List<CartItem> items = cartItems.findAllByCartIdOrderByIdAsc(cart.getId());
+        List<CartItem> items = CartSelection.select(
+                cartItems.findAllByCartIdOrderByIdAsc(cart.getId()), request.cartItemIds());
         if (items.isEmpty()) {
             throw new EmptyCartException();
         }
@@ -178,7 +183,7 @@ public class OrderService {
             BigDecimal itemSubtotal = unitPrice.multiply(BigDecimal.valueOf(item.getQuantity()));
             subtotal = subtotal.add(variant.getPrice().multiply(BigDecimal.valueOf(item.getQuantity())));
             discountedSubtotal = discountedSubtotal.add(itemSubtotal);
-            order.addItem(OrderItem.snapshot(
+            OrderItem snapshot = OrderItem.snapshot(
                     variant.getId(),
                     product.getId(),
                     product.getName(),
@@ -188,7 +193,9 @@ public class OrderService {
                     item.getQuantity(),
                     unitPrice,
                     itemSubtotal
-            ));
+            );
+            snapshot.captureCartItem(item.getId());
+            order.addItem(snapshot);
         }
         var voucher = request.voucherCode() == null
                 ? vouchers.noVoucher(discountedSubtotal)
@@ -216,7 +223,7 @@ public class OrderService {
         loyalty.spendForOrder(userId, saved, request.loyaltyCoins(), total);
         recordTracking(saved.getId(), "ORDER_PLACED", "Đơn hàng đã được tiếp nhận", null);
         vouchers.recordRedemption(userId, voucher.code(), saved.getId());
-        cartItems.deleteAllByCartId(cart.getId());
+        if (paymentMethod == PaymentMethod.COD) cartItems.deleteAll(items);
         if (paymentMethod == PaymentMethod.SEPAY) {
             return OrderResponse.from(saved, sepay.create(saved));
         }
@@ -592,6 +599,7 @@ public class OrderService {
             throw new InvalidOrderStatusException();
         }
         order.markPaid();
+        checkoutCart.consumePaidOrder(order);
         ShopOrder saved = orders.saveAndFlush(order);
         recordTracking(orderId, "PAYMENT_CONFIRMED", "Chuyển khoản SePay đã được quản trị viên xác nhận", null);
         return OrderResponse.from(saved);

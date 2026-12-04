@@ -2620,6 +2620,86 @@ class LyraShopApplicationTests {
     }
 
     @Test
+    void qrCheckoutKeepsCartUntilEveryPaymentConfirmationPathAndPreservesLaterAdditions() throws Exception {
+        for (String route : List.of("MANUAL", "WEBHOOK", "API", "RECONCILIATION")) {
+            var fixture = expiringSepayCase();
+            mockMvc.perform(get("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                    .andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].quantity").value(1));
+            mockMvc.perform(post("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token())
+                            .header("Idempotency-Key", fixture.idempotencyKey()).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"shippingAddress\":\"12 Test Street\",\"shippingPhone\":\"0900000000\",\"paymentMethod\":\"SEPAY\"}"))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(fixture.orderId().toString()));
+            assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+
+            var original = productVariantRepository.findById(fixture.variantId()).orElseThrow();
+            var laterVariant = productVariantRepository.saveAndFlush(ProductVariant.create(original.getProductId(),
+                    "LATER-" + UUID.randomUUID(), "L", "White", new BigDecimal("100000.00"), 5));
+            for (UUID variantId : List.of(fixture.variantId(), laterVariant.getId())) {
+                mockMvc.perform(post("/api/v1/cart/items").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token())
+                                .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(
+                                        Map.of("variantId", variantId, "quantity", 1))))
+                        .andExpect(status().isCreated());
+            }
+            if ("MANUAL".equals(route)) orderService.confirmSepayPayment(fixture.orderId());
+            else if ("API".equals(route)) {
+                var transaction = new SepayApiTransaction(UUID.randomUUID(), fixture.code(), fixture.code(),
+                        "1017588888", fixture.amount(), "in", Instant.now());
+                sepayPaymentService.confirmFromApi(fixture.orderId(), transaction);
+                sepayPaymentService.confirmFromApi(fixture.orderId(), transaction);
+            } else {
+                long transactionId = java.util.concurrent.ThreadLocalRandom.current().nextLong(1000000, Long.MAX_VALUE);
+                String body = objectMapper.writeValueAsString(Map.of("id", transactionId,
+                        "code", "WEBHOOK".equals(route) ? fixture.code() : "LYRA0000000000000000",
+                        "accountNumber", "1017588888", "transferAmount", fixture.amount().longValueExact(), "transferType", "in"));
+                String timestamp = Long.toString(Instant.now().getEpochSecond());
+                for (int retry = 0; retry < 2; retry++) {
+                    sepayPaymentService.receive(body.getBytes(java.nio.charset.StandardCharsets.UTF_8), timestamp, sepaySignature(timestamp, body));
+                }
+                if ("RECONCILIATION".equals(route)) {
+                    UUID adminId = UUID.fromString(jwtDecoder.decode(accessTokenForRole(UserRole.ADMIN)).getSubject());
+                    var request = new ResolveSepayReconciliationRequest(Action.CONFIRM_PAYMENT, fixture.orderId(), "Checked incoming transfer", null);
+                    for (int retry = 0; retry < 2; retry++) {
+                        sepayReconciliationService.resolve(Source.WEBHOOK, Long.toString(transactionId), adminId, request);
+                    }
+                }
+            }
+            assertThat(shopOrderRepository.findById(fixture.orderId()).orElseThrow().getPaymentStatus().name()).as(route).isEqualTo("PAID");
+            mockMvc.perform(get("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                    .andExpect(jsonPath("$.items.length()").value(2))
+                    .andExpect(jsonPath("$.items[0].variantId").value(fixture.variantId().toString()))
+                    .andExpect(jsonPath("$.items[0].quantity").value(1))
+                    .andExpect(jsonPath("$.items[1].variantId").value(laterVariant.getId().toString()))
+                    .andExpect(jsonPath("$.items[1].quantity").value(1));
+        }
+    }
+
+    @Test
+    void qrPaymentDoesNotRemoveAnItemDeletedAndAddedAgainAfterCheckout() throws Exception {
+        var fixture = expiringSepayCase();
+        mockMvc.perform(delete("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(post("/api/v1/cart/items").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token())
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(
+                                Map.of("variantId", fixture.variantId(), "quantity", 1))))
+                .andExpect(status().isCreated());
+        orderService.confirmSepayPayment(fixture.orderId());
+        mockMvc.perform(get("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].quantity").value(1));
+    }
+
+    @Test
+    void cancellingAnUnpaidQrCheckoutKeepsItsCartAndReleasesStock() throws Exception {
+        var fixture = expiringSepayCase();
+        orderService.cancel(fixture.userId(), fixture.orderId(), "Return to cart");
+        mockMvc.perform(get("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].quantity").value(1));
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(3);
+    }
+
+    @Test
     void adminCanConfirmSepayTransferAfterCheckingBankAccount() throws Exception {
         String suffix = UUID.randomUUID().toString();
         Category category = categoryRepository.saveAndFlush(Category.create(
@@ -2720,6 +2800,8 @@ class LyraShopApplicationTests {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
                 .andExpect(jsonPath("$.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.sepay").doesNotExist());
+        mockMvc.perform(get("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token()))
+                .andExpect(jsonPath("$.items.length()").value(1));
     }
 
     @Test
@@ -3244,6 +3326,8 @@ class LyraShopApplicationTests {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT reason FROM sepay_webhook_transactions WHERE transaction_id = 900001", String.class))
                 .isEqualTo("AMOUNT_MISMATCH");
+        mockMvc.perform(get("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(jsonPath("$.items.length()").value(1));
         String wrongAccount = objectMapper.writeValueAsString(Map.of(
                 "id", 900003, "code", code, "accountNumber", "0000000000",
                 "transferAmount", order.path("sepay").path("amount").decimalValue().longValueExact(),
@@ -3277,6 +3361,8 @@ class LyraShopApplicationTests {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
                 .andExpect(jsonPath("$.paymentStatus").value("PAID"))
                 .andExpect(jsonPath("$.sepay").doesNotExist());
+        mockMvc.perform(get("/api/v1/cart").header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(jsonPath("$.items.length()").value(0));
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sepay_webhook_transactions WHERE transaction_id = 900002", Integer.class))
                 .isEqualTo(1);
@@ -4052,8 +4138,8 @@ class LyraShopApplicationTests {
         assertThat(MYSQL.isRunning()).isTrue();
         assertThat(jdbcTemplate.queryForObject("SELECT 1", Integer.class)).isEqualTo(1);
         assertThat(currentMigration).isNotNull();
-        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("50"));
-        assertThat(currentMigration.getDescription()).isEqualTo("dashboard report indexes");
+        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("53"));
+        assertThat(currentMigration.getDescription()).isEqualTo("retain cart until qr payment");
         assertThat(currentMigration.getState()).isEqualTo(MigrationState.SUCCESS);
         assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
@@ -4085,6 +4171,25 @@ class LyraShopApplicationTests {
                 Integer.class
         );
         assertThat(expectedTables).isEqualTo(12);
+    }
+
+    @Test
+    void additionalVoucherCatalogHasActiveDiscountsAndShippingOffers() {
+        var codes = List.of("LYRA20K", "LYRA30K", "LYRA80K", "LYRA100K", "LYRA200K",
+                "LYRA5", "LYRA12", "LYRA15", "LYRA20", "SHIP150", "SHIP300", "SHIP500");
+        var placeholders = String.join(",", java.util.Collections.nCopies(codes.size(), "?"));
+        assertThat(jdbcTemplate.queryForList(
+                "SELECT code FROM vouchers WHERE code IN (" + placeholders + ")"
+                        + " AND is_active = true AND starts_at <= UTC_TIMESTAMP() AND ends_at > UTC_TIMESTAMP()",
+                String.class, codes.toArray())).containsExactlyInAnyOrderElementsOf(codes);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM vouchers WHERE code IN ('LYRA5','LYRA12','LYRA15','LYRA20')"
+                        + " AND discount_type = 'PERCENT' AND max_discount_amount > 0",
+                Integer.class)).isEqualTo(4);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM vouchers WHERE code IN ('SHIP150','SHIP300','SHIP500')"
+                        + " AND voucher_type = 'shipping' AND discount_type = 'FREESHIP' AND discount_value = 0",
+                Integer.class)).isEqualTo(3);
     }
 
     @Test

@@ -44,14 +44,16 @@ public class SepayPaymentService {
     private final ObjectMapper mapper;
     private final ShopOrderRepository orders;
     private final OrderActivityService activity;
+    private final CheckoutCartService checkoutCart;
 
     public SepayPaymentService(SepayProperties properties, JdbcTemplate jdbc, ObjectMapper mapper,
-            ShopOrderRepository orders, OrderActivityService activity) {
+            ShopOrderRepository orders, OrderActivityService activity, CheckoutCartService checkoutCart) {
         this.properties = properties;
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.orders = orders;
         this.activity = activity;
+        this.checkoutCart = checkoutCart;
     }
 
     public boolean enabled() {
@@ -126,6 +128,7 @@ public class SepayPaymentService {
 
         if (reason == null) {
             order.markPaid();
+            checkoutCart.consumePaidOrder(order);
             orders.saveAndFlush(order);
             activity.record(order, "PAYMENT_CONFIRMED", "Thanh toán SePay đã được xác nhận qua API", null);
             jdbc.update("UPDATE sepay_api_transactions SET outcome = 'APPLIED', reason = NULL WHERE transaction_id = ?",
@@ -265,6 +268,7 @@ public class SepayPaymentService {
 
         if (reason == null) {
             order.markPaid();
+            checkoutCart.consumePaidOrder(order);
             orders.saveAndFlush(order);
             activity.record(order, "PAYMENT_CONFIRMED", "Thanh toán SePay đã được xác nhận", null);
             jdbc.update("UPDATE sepay_webhook_transactions SET outcome = 'APPLIED', reason = NULL WHERE transaction_id = ?", id);

@@ -62,6 +62,10 @@ public class OrderItem {
     @Column(name = "subtotal", nullable = false, precision = 12, scale = 2)
     private BigDecimal subtotal;
 
+    // A snapshot of the original cart row, not a foreign key: the row may be deleted later.
+    @Column(name = "checkout_cart_item_id", updatable = false)
+    private Long checkoutCartItemId;
+
     protected OrderItem() {
     }
 
@@ -105,6 +109,10 @@ public class OrderItem {
         this.order = order;
     }
 
+    public void captureCartItem(Long cartItemId) {
+        this.checkoutCartItemId = cartItemId;
+    }
+
     public Long getId() { return id; }
     public UUID getVariantId() { return variantId; }
     public UUID getProductId() { return productId; }
@@ -115,4 +123,5 @@ public class OrderItem {
     public int getQuantity() { return quantity; }
     public BigDecimal getUnitPrice() { return unitPrice; }
     public BigDecimal getSubtotal() { return subtotal; }
+    public Long getCheckoutCartItemId() { return checkoutCartItemId; }
 }

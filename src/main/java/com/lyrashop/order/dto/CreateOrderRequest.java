@@ -1,5 +1,9 @@
 package com.lyrashop.order.dto;
 
+import java.util.List;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -12,7 +16,8 @@ public record CreateOrderRequest(
         @Size(max = 30) String voucherCode,
         boolean giftWrap,
         @Size(max = 500) String giftMessage,
-        @PositiveOrZero long loyaltyCoins
+        @PositiveOrZero long loyaltyCoins,
+        @Size(min = 1) List<@NotNull @Positive Long> cartItemIds
 ) {
     public CreateOrderRequest {
         shippingAddress = shippingAddress == null ? null : shippingAddress.strip();

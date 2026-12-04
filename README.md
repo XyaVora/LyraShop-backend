@@ -82,7 +82,7 @@ chmod +x scripts/local-up.sh scripts/local-down.sh
 
 The script starts MySQL on `127.0.0.1:3307` (container port `3306`), then runs
 the API with the `dev` profile. On an empty database, Flyway creates
-`flyway_schema_history`, applies V1-V50, and loads the sample catalog.
+`flyway_schema_history`, applies V1-V53, and loads the sample catalog.
 
 - API: `http://127.0.0.1:8080`
 - Readiness: `http://127.0.0.1:8081/actuator/health/readiness`
@@ -157,7 +157,7 @@ cannot be demoted.
 The SQL exports are for inspection or review in a separate MySQL database.
 They are not the normal way to initialize the backend database.
 
-- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V50
+- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V53
   structure. They are destructive: each run drops and recreates
   `lyrashop_db`.
 - `database/02_seed_data.sql` loads the sample users, catalog, orders,
@@ -178,7 +178,7 @@ If the backend must intentionally use a database imported through Workbench,
 run both files first, then establish Flyway history once:
 
 ```powershell
-.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=50"
+.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=53"
 ```
 
 After the baseline succeeds, use the normal command:
@@ -188,14 +188,14 @@ After the baseline succeeds, use the normal command:
 ```
 
 Never baseline a schema-only import before loading `02_seed_data.sql`.
-Baselining tells Flyway to skip V1-V50, including their seed operations; the
+Baselining tells Flyway to skip V1-V53, including their seed operations; the
 result is an empty catalog and missing sample accounts.
 
 Check an imported database with:
 
 ```sql
-SELECT COUNT(*) AS products FROM products;             -- expected: 56
-SELECT COUNT(*) AS variants FROM product_variants;     -- expected: 305
+SELECT COUNT(*) AS products FROM products;             -- expected: 76
+SELECT COUNT(*) AS variants FROM product_variants;     -- expected: 361
 SELECT COUNT(*) AS users FROM users;                    -- expected: 4
 SELECT COUNT(*) AS brand_settings FROM brand_settings; -- expected: 1
 SELECT version, description, success
@@ -210,16 +210,16 @@ applies `src/main/resources/db/migration` there automatically.
 
 - `Found non-empty schema ... but no schema history table`: either recreate an
   empty database and let Flyway migrate it, or baseline only after a complete
-  V50 Workbench schema-and-seed import.
+  V53 Workbench schema-and-seed import.
 - `Duplicate column name`: an old or partial schema is being reused. Do not
   continue individual `ALTER TABLE` statements; use the current destructive
   snapshot for an inspection database, or reset the Flyway-managed local
   database.
-- Products return an empty page: verify that migrations V10 and V12 ran, or
+- Products return an empty page: verify that migrations V10, V12, and V51 ran, or
   load `database/02_seed_data.sql` into an intentionally baselined Workbench
   database.
 - `Brand settings are not configured`: V28 repairs the required singleton on
-  Flyway-managed databases. A database snapshot baselined at V50 must have the
+  Flyway-managed databases. A database snapshot baselined at V53 must have the
   seed file loaded before baseline.
 
 ## Authentication API
@@ -276,6 +276,16 @@ API token is needed for this QR and webhook integration.
 If SePay leaves the webhook `code` empty or truncates it, the backend can extract the exact
 `LYRA` payment code from `content`; SePay payment-code recognition should still
 be enabled when webhook filters depend on the code.
+
+For an automatic local demo with no manual transaction entry, set
+`SEPAY_DEMO_AUTO_CONFIRM=true` in the backend `.env` and restart `bootRun` with
+the `dev` profile. Keep `SEPAY_WEBHOOK_SECRET` configured and do not use
+`SEPAY_API_MODE=sandbox` and the demo account `0000000001`. New SePay orders created after that restart receive a
+signed fake incoming transfer after about 15 seconds; the QR page shows `PAID`
+on its next 10-second status check. This is only a UI/backend demonstration:
+the order is confirmed even if nobody scans the QR, and no bank or SePay Test
+Mode transaction is created. The feature is absent outside the `dev` profile
+and disabled by default. Turn it off before testing real webhook delivery.
 
 For a quick local checkout test without opening the SePay dashboard, create a
 new SePay order and copy its payment code and exact amount from the QR page.
@@ -422,6 +432,25 @@ spend. Dashboard counts and admin notifications include delivery problems and
 paid warehouse returns awaiting a refund. The storefront shows delivery failure,
 return progress, and the outstanding refund rather than asking for payment again.
 V48 adds the delivery fields and allowed states without changing existing orders.
+
+## QR checkout and cart retention
+
+Creating an unpaid SePay order reserves stock but keeps its products in the
+customer cart. Going back from the QR screen, reloading, cancelling an unpaid
+order, or letting it expire does not remove those cart items. The storefront
+offers to resume the existing QR order or cancel it before placing another.
+
+Once a valid payment is confirmed (manually, by webhook/API, or by reconciliation),
+the same database transaction subtracts only that order's purchased quantities
+from its original cart rows. Extra quantities and other products added later
+remain. A deleted and subsequently re-added cart row is a new selection and is
+preserved. Replayed payment notifications do not consume the cart again.
+COD still clears the cart when the order is placed.
+
+V53 stores the nullable original cart row ID on each new order item. Existing
+orders remain unlinked because their checkouts already cleared the cart; their
+payment confirmation must not remove newer cart items. No historical cart
+contents are recreated by this migration.
 
 ## Dashboard revenue reports
 

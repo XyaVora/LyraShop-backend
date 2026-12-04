@@ -29,20 +29,22 @@ public class VoucherController {
 
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
-    public List<VoucherQuoteResponse> available(Authentication authentication) {
+    public List<VoucherQuoteResponse> available(Authentication authentication,
+            @RequestParam(required = false) List<Long> cartItemIds) {
         UUID userId = UUID.fromString(authentication.getName());
-        return vouchers.available(userId, merchandiseTotal(userId));
+        return vouchers.available(userId, merchandiseTotal(userId, cartItemIds));
     }
 
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
     @GetMapping(path = "/quote", produces = MediaType.APPLICATION_JSON_VALUE)
-    public VoucherQuoteResponse quote(Authentication authentication, @RequestParam String code) {
+    public VoucherQuoteResponse quote(Authentication authentication, @RequestParam String code,
+            @RequestParam(required = false) List<Long> cartItemIds) {
         UUID userId = UUID.fromString(authentication.getName());
-        return vouchers.quote(userId, code, merchandiseTotal(userId));
+        return vouchers.quote(userId, code, merchandiseTotal(userId, cartItemIds));
     }
 
-    private BigDecimal merchandiseTotal(UUID userId) {
-        var cart = carts.get(userId);
+    private BigDecimal merchandiseTotal(UUID userId, List<Long> cartItemIds) {
+        var cart = carts.get(userId, cartItemIds);
         return cart.subtotalAmount().subtract(cart.discountAmount());
     }
 }

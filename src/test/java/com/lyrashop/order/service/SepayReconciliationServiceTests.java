@@ -49,8 +49,9 @@ class SepayReconciliationServiceTests {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final ShopOrderRepository orders = mock(ShopOrderRepository.class);
     private final OrderActivityService activity = mock(OrderActivityService.class);
+    private final CheckoutCartService checkoutCart = mock(CheckoutCartService.class);
     private final SepayReconciliationService service = new SepayReconciliationService(
-            jdbc, orders, activity);
+            jdbc, orders, activity, checkoutCart);
     private ShopOrder order;
 
     @BeforeEach

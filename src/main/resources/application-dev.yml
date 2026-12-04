@@ -6,11 +6,13 @@ spring:
     password: ${DB_PASSWORD:lyrashop_local}
   flyway:
     # Baseline imported snapshots explicitly, only after their schema and seed data are loaded.
-    # Empty databases still run every migration; the current inspection snapshot is V50.
+    # Empty databases still run every migration; the current inspection snapshot is V53.
     baseline-on-migrate: ${FLYWAY_BASELINE_ON_MIGRATE:false}
-    baseline-version: ${FLYWAY_BASELINE_VERSION:50}
+    baseline-version: ${FLYWAY_BASELINE_VERSION:53}
 
 app:
+  sepay:
+    demo-auto-confirm: ${SEPAY_DEMO_AUTO_CONFIRM:false}
   uploads:
     directory: ${UPLOAD_DIR:./uploads}
   bootstrap:

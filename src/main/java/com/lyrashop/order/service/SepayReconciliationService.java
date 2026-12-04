@@ -53,12 +53,14 @@ public class SepayReconciliationService {
     private final JdbcTemplate jdbc;
     private final ShopOrderRepository orders;
     private final OrderActivityService activity;
+    private final CheckoutCartService checkoutCart;
 
     public SepayReconciliationService(JdbcTemplate jdbc, ShopOrderRepository orders,
-            OrderActivityService activity) {
+            OrderActivityService activity, CheckoutCartService checkoutCart) {
         this.jdbc = jdbc;
         this.orders = orders;
         this.activity = activity;
+        this.checkoutCart = checkoutCart;
     }
 
     @Transactional(readOnly = true)
@@ -142,6 +144,7 @@ public class SepayReconciliationService {
             throw conflict("Payment amount or receiving account does not match the order");
         }
         order.markPaid();
+        checkoutCart.consumePaidOrder(order);
         orders.saveAndFlush(order);
         activity.record(order, "PAYMENT_CONFIRMED", "Thanh toán SePay đã được xác nhận qua đối soát", null);
     }

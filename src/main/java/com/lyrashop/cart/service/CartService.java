@@ -63,6 +63,13 @@ public class CartService {
     }
 
     @Transactional
+    public CartResponse get(UUID userId, List<Long> cartItemIds) {
+        Cart cart = getOrCreate(userId);
+        return toResponse(cart, CartSelection.select(
+                items.findAllByCartIdOrderByIdAsc(cart.getId()), cartItemIds));
+    }
+
+    @Transactional
     public CartResponse addItem(UUID userId, AddCartItemRequest request) {
         Cart cart = getOrCreate(userId);
         ProductVariant variant = requirePurchasable(request.variantId());
@@ -140,7 +147,10 @@ public class CartService {
     }
 
     private CartResponse toResponse(Cart cart) {
-        List<CartItem> cartItems = items.findAllByCartIdOrderByIdAsc(cart.getId());
+        return toResponse(cart, items.findAllByCartIdOrderByIdAsc(cart.getId()));
+    }
+
+    private CartResponse toResponse(Cart cart, List<CartItem> cartItems) {
         Map<UUID, BigDecimal> promotionPrices = promotions.activePrices();
         List<CartItemResponse> responses = new ArrayList<>();
         BigDecimal subtotal = BigDecimal.ZERO.setScale(2);

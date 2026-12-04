@@ -1,7 +1,7 @@
 # LyraShop database snapshot
 
 This directory is the review/import snapshot derived from the backend's
-Flyway migrations V1-V50. Flyway migrations remain the source of truth for the
+Flyway migrations V1-V53. Flyway migrations remain the source of truth for the
 running application.
 
 ## Files
@@ -21,8 +21,8 @@ disposable inspection database; do not run them against the local Docker
 database managed by Flyway.
 
 Do not baseline a schema-only import. Load `02_seed_data.sql` first, then use
-baseline version 50 only when the backend intentionally points at this
-Workbench database. Otherwise the V1-V50 data migrations are skipped and the
+baseline version 53 only when the backend intentionally points at this
+Workbench database. Otherwise the V1-V53 data migrations are skipped and the
 catalog remains empty.
 
 Regenerate all snapshots after adding a migration:
@@ -56,6 +56,10 @@ notifications. It preserves existing rows and does not enqueue historical events
 V50 adds order payment/date and creation/date indexes for dashboard reports.
 It does not change existing financial or order data.
 
+V53 adds the nullable original cart row ID to `order_items`. New QR checkouts
+retain their cart until payment is confirmed. Legacy orders remain unlinked,
+so their later confirmation cannot delete newer cart selections.
+
 | Area | Tables |
 | --- | --- |
 | Identity and security | `users`, `refresh_sessions`, `password_reset_tokens`, `email_verification_tokens` |
@@ -66,23 +70,30 @@ It does not change existing financial or order data.
 | Customer profile | `shipping_addresses`, `payment_methods`, `search_history`, `newsletter_subscriptions`, `loyalty_accounts`, `loyalty_transactions`, `customer_support_notes` |
 | Operations and content | `email_outbox`, `brand_settings`, `inventory_adjustments`, `admin_audit_logs`, `admin_notification_reads` |
 
-The supplied seed data creates 476 records:
+V52 adds 12 active vouchers (five fixed discounts, four capped percentage
+discounts, and three shipping offers), bringing the sample catalog to 15 codes.
+Existing voucher codes and redemption history are preserved. The added offers
+are valid from 2026-01-01 through 2030-12-31, with order minimums and usage limits.
+Restart the backend to apply V52 to an existing Flyway-managed database; do not
+reimport the destructive schema snapshot.
+
+The supplied seed data creates 596 records:
 
 | Table | Records |
 | --- | ---: |
 | `users` | 4 |
 | `categories` | 4 |
-| `products` | 56 |
-| `product_variants` | 305 |
-| `product_images` | 56 |
-| `reviews` | 21 |
+| `products` | 76 |
+| `product_variants` | 361 |
+| `product_images` | 76 |
+| `reviews` | 29 |
 | `orders` | 3 |
 | `order_items` | 4 |
 | `carts` | 1 |
 | `cart_items` | 1 |
 | `promotions` | 1 |
-| `promotion_products` | 16 |
-| `vouchers` | 3 |
+| `promotion_products` | 20 |
+| `vouchers` | 15 |
 | `brand_settings` | 1 |
 
 Tables not listed in the record summary intentionally start empty and are
