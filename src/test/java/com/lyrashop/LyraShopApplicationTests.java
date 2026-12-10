@@ -2548,6 +2548,185 @@ class LyraShopApplicationTests {
                 .andExpect(jsonPath("$.reviewCount").value(0));
     }
 
+    @Autowired
+    private com.lyrashop.address.service.AddressService addressService;
+
+    @Test
+    void defaultAddressSurvivesUnchangedSaveRepeatSelectionAndDeletionOfAnotherDefault() {
+        User buyer = completionBuyer();
+        var request = new com.lyrashop.address.dto.AddressRequest("Người nhận", "0912345678", "12 Test Street",
+                "Phường Bến Nghé", "Quận 1", "TP HCM", true);
+        var first = addressService.create(buyer.getId(), request);
+        for (int retry = 0; retry < 2; retry++) {
+            assertThat(addressService.setDefault(buyer.getId(), first.id()).isDefault()).isTrue();
+            assertThat(addressService.update(buyer.getId(), first.id(), request).isDefault()).isTrue();
+            assertThat(addressService.list(buyer.getId())).filteredOn(com.lyrashop.address.dto.AddressResponse::isDefault)
+                    .extracting(com.lyrashop.address.dto.AddressResponse::id).containsExactly(first.id());
+        }
+        var second = addressService.create(buyer.getId(), request);
+        assertThat(addressService.list(buyer.getId())).filteredOn(com.lyrashop.address.dto.AddressResponse::isDefault)
+                .extracting(com.lyrashop.address.dto.AddressResponse::id).containsExactly(second.id());
+        var unchecked = new com.lyrashop.address.dto.AddressRequest(request.recipientName(), request.phone(), request.addressLine(),
+                request.ward(), request.district(), request.city(), false);
+        assertThat(addressService.update(buyer.getId(), second.id(), unchecked).isDefault()).isTrue();
+        addressService.delete(buyer.getId(), second.id());
+        assertThat(addressService.list(buyer.getId()).getFirst().isDefault()).isTrue();
+    }
+
+    @Test
+    void concurrentDefaultAddressChangesLeaveExactlyOneDefault() throws Exception {
+        User buyer = completionBuyer();
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < 4; i++) {
+                int number = i;
+                tasks.add(pool.submit(() -> {
+                    start.await();
+                    return addressService.create(buyer.getId(), new com.lyrashop.address.dto.AddressRequest(
+                            "Người nhận " + number, "0912345678", "12 Test Street", null, "Quận 1", "TP HCM", true));
+                }));
+            }
+            start.countDown();
+            for (var task : tasks) task.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        var addresses = addressService.list(buyer.getId());
+        assertThat(addresses).hasSize(4);
+        assertThat(addresses).filteredOn(com.lyrashop.address.dto.AddressResponse::isDefault).hasSize(1);
+    }
+
+    @Test
+    void concurrentQrRequestsWithDifferentKeysCreateOnlyOneOrderAndOneReservation() throws Exception {
+        var fixture = completionCart();
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+            for (int i = 0; i < 4; i++) tasks.add(pool.submit(() -> {
+                start.await();
+                try {
+                    orderService.create(fixture.buyer().getId(), fixture.request(), UUID.randomUUID().toString());
+                    return true;
+                } catch (com.lyrashop.order.service.PendingSepayOrderException expected) { return false; }
+            }));
+            start.countDown();
+            int created = 0;
+            for (var task : tasks) if (task.get(30, java.util.concurrent.TimeUnit.SECONDS)) created++;
+            assertThat(created).isEqualTo(1);
+        }
+        var orders = orderService.listForUser(fixture.buyer().getId());
+        assertThat(orders).hasSize(1);
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(9);
+        assertThat(orderEmailCount(orders.getFirst().id(), "ORDER_PLACED")).isEqualTo(1);
+        orderService.cancel(fixture.buyer().getId(), orders.getFirst().id(), "Đặt lại");
+        var replacement = orderService.create(fixture.buyer().getId(), fixture.request(), UUID.randomUUID().toString());
+        assertThat(replacement.id()).isNotEqualTo(orders.getFirst().id());
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(9);
+    }
+
+    @Test
+    void concurrentRetriesWithTheSameKeyReturnTheSameQrOrder() throws Exception {
+        var fixture = completionCart();
+        String key = UUID.randomUUID().toString();
+        var start = new java.util.concurrent.CountDownLatch(1);
+        java.util.Set<UUID> ids = new java.util.HashSet<>();
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<UUID>>();
+            for (int i = 0; i < 4; i++) tasks.add(pool.submit(() -> {
+                start.await(); return orderService.create(fixture.buyer().getId(), fixture.request(), key).id();
+            }));
+            start.countDown();
+            for (var task : tasks) ids.add(task.get(30, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertThat(ids).hasSize(1);
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(9);
+        assertThat(orderEmailCount(ids.iterator().next(), "ORDER_PLACED")).isEqualTo(1);
+    }
+
+    @Test
+    void duplicateQrCheckoutReturnsAnExplicitConflictWithoutConsumingOtherCartItems() throws Exception {
+        var fixture = expiringSepayCase();
+        String body = "{\"shippingAddress\":\"12 Test Street\",\"shippingPhone\":\"0912345678\",\"paymentMethod\":\"SEPAY\"}";
+        mockMvc.perform(post("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token())
+                        .header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PENDING_SEPAY_ORDER"));
+        mockMvc.perform(post("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.token())
+                        .header("Idempotency-Key", fixture.idempotencyKey()).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.id").value(fixture.orderId().toString()));
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(2);
+    }
+
+    @Test
+    void shippingRecipientIsPersistedAndDoesNotFollowLaterProfileChanges() throws Exception {
+        var fixture = completionCart();
+        var order = orderService.create(fixture.buyer().getId(), fixture.request(), UUID.randomUUID().toString());
+        var buyer = userRepository.findById(fixture.buyer().getId()).orElseThrow();
+        buyer.updateProfile("Tên chủ tài khoản đã đổi", "0912345678");
+        userRepository.saveAndFlush(buyer);
+        assertThat(orderService.get(order.id()).shippingRecipientName()).isEqualTo("Người nhận khác");
+        assertThat(shopOrderRepository.findById(order.id()).orElseThrow().getShippingRecipientName()).isEqualTo("Người nhận khác");
+        orderService.cancel(buyer.getId(), order.id(), "Đặt lại từ client cũ");
+        var legacy = new com.lyrashop.order.dto.CreateOrderRequest("12 Test Street", "0912345678", null, "COD", null,
+                false, null, 0, fixture.request().cartItemIds(), null);
+        var fallback = orderService.create(buyer.getId(), legacy, UUID.randomUUID().toString());
+        assertThat(fallback.shippingRecipientName()).isEqualTo("Tên chủ tài khoản đã đổi");
+    }
+
+    @Test
+    void recipientNameIsValidatedAndReturnedByCustomerAndAdminApis() throws Exception {
+        var fixture = completionCart();
+        String token = accessTokenService.issue(fixture.buyer()).value();
+        var body = new java.util.HashMap<String, Object>();
+        body.put("shippingAddress", "12 Test Street");
+        body.put("shippingPhone", "0912345678");
+        body.put("paymentMethod", "COD");
+        body.put("cartItemIds", fixture.request().cartItemIds());
+        body.put("shippingRecipientName", "A".repeat(256));
+        mockMvc.perform(post("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isBadRequest());
+        assertThat(productVariantRepository.findById(fixture.variantId()).orElseThrow().getStock()).isEqualTo(10);
+        body.put("shippingRecipientName", "  Người nhận quà  ");
+        var created = mockMvc.perform(post("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.shippingRecipientName").value("Người nhận quà"))
+                .andReturn();
+        String orderId = objectMapper.readTree(created.getResponse().getContentAsByteArray()).path("id").asText();
+        mockMvc.perform(get("/api/v1/orders/{id}", orderId).header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shippingRecipientName").value("Người nhận quà"));
+        mockMvc.perform(get("/api/v1/admin/orders/{id}", orderId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessTokenForRole(UserRole.ADMIN)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.shippingRecipientName").value("Người nhận quà"));
+    }
+
+    private User completionBuyer() {
+        return userRepository.saveAndFlush(User.createCustomer("completion-" + UUID.randomUUID() + "@example.test",
+                PASSWORD_HASH, "Chủ tài khoản", null));
+    }
+
+    private CompletionCart completionCart() throws Exception {
+        User buyer = completionBuyer();
+        String suffix = UUID.randomUUID().toString();
+        var category = categoryRepository.saveAndFlush(Category.create("Completion", "completion-" + suffix, null, null));
+        var product = productRepository.saveAndFlush(Product.create("Completion", "completion-" + suffix, null,
+                new BigDecimal("100000"), category.getId()));
+        var variant = productVariantRepository.saveAndFlush(ProductVariant.create(product.getId(), "COMPLETION-" + suffix,
+                "M", "Black", new BigDecimal("100000"), 10));
+        var cart = new org.springframework.transaction.support.TransactionTemplate(transactionManager).execute(status -> {
+            var row = com.lyrashop.cart.entity.Cart.create(buyer.getId());
+            entityManager.persist(row);
+            entityManager.flush();
+            var item = com.lyrashop.cart.entity.CartItem.create(row.getId(), variant.getId(), 1);
+            entityManager.persist(item);
+            entityManager.flush();
+            return item.getId();
+        });
+        var request = new com.lyrashop.order.dto.CreateOrderRequest("12 Test Street", "0912345678", null, "SEPAY", null,
+                false, null, 0, List.of(cart), "  Người nhận khác  ");
+        return new CompletionCart(buyer, variant.getId(), request);
+    }
+
+    private record CompletionCart(User buyer, UUID variantId, com.lyrashop.order.dto.CreateOrderRequest request) {}
+
     @Test
     void createsCodOrderFromCartDecrementsStockAndRestoresItOnCancel() throws Exception {
         String suffix = UUID.randomUUID().toString();
@@ -3862,6 +4041,59 @@ class LyraShopApplicationTests {
     }
 
     @Test
+    void resolvesProductSlugOutsideTheFirstCatalogPageAndEnforcesPublicVisibility() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        Category category = categoryRepository.saveAndFlush(Category.create(
+                "Slug Category " + suffix, "slug-category-" + suffix, null, null));
+        Product product = productRepository.saveAndFlush(Product.create(
+                "ZZ " + suffix, "slug-target-" + suffix, null, new BigDecimal("55000"), category.getId()));
+        ProductVariant variant = productVariantRepository.saveAndFlush(ProductVariant.create(
+                product.getId(), "SLUG-" + suffix, "L", "Black", new BigDecimal("55000"), 7));
+        var otherProducts = java.util.stream.IntStream.range(0, 101)
+                .mapToObj(index -> Product.create("AA " + index + " " + suffix,
+                        "slug-other-" + index + "-" + suffix, null, new BigDecimal("50000"), category.getId()))
+                .toList();
+        productRepository.saveAllAndFlush(otherProducts);
+        String firstPage = mockMvc.perform(get("/api/v1/products")
+                        .param("keyword", suffix).param("size", "100").param("sort", "name,asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(102))
+                .andExpect(jsonPath("$.content.length()").value(100))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(firstPage).doesNotContain(product.getId().toString());
+        mockMvc.perform(get("/api/v1/products")
+                        .param("keyword", suffix).param("size", "100").param("sort", "name,asc").param("page", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(102))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.content[1].id").value(product.getId().toString()));
+
+        String url = "/api/v1/products/by-slug/" + product.getSlug();
+        mockMvc.perform(get(url))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(product.getId().toString()))
+                .andExpect(jsonPath("$.name").value(product.getName()))
+                .andExpect(jsonPath("$.variants[0].id").value(variant.getId().toString()))
+                .andExpect(jsonPath("$.variants[0].stock").value(7));
+        mockMvc.perform(get("/api/v1/products/" + product.getId()))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/products/by-slug/missing-" + suffix))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/products/by-slug/invalid_slug"))
+                .andExpect(status().isNotFound());
+
+        product.deactivate();
+        product = productRepository.saveAndFlush(product);
+        mockMvc.perform(get(url)).andExpect(status().isNotFound());
+        product.activate();
+        productRepository.saveAndFlush(product);
+        category.deactivate();
+        categoryRepository.saveAndFlush(category);
+        mockMvc.perform(get(url)).andExpect(status().isNotFound());
+    }
+
+    @Test
     void managesCustomerCartQuantityAgainstVariantStock() throws Exception {
         String suffix = UUID.randomUUID().toString();
         Category category = categoryRepository.saveAndFlush(Category.create(
@@ -3874,6 +4106,9 @@ class LyraShopApplicationTests {
         ProductVariant variant = productVariantRepository.saveAndFlush(ProductVariant.create(
                 product.getId(), "CART-" + suffix, "M", "Black", new BigDecimal("55.00"), 4
         ));
+        new TransactionTemplate(transactionManager).executeWithoutResult(ignored ->
+                entityManager.persist(com.lyrashop.catalog.product.entity.ProductImage.create(
+                        product.getId(), null, "https://example.com/cart-primary.jpg", true, 0)));
         String customerToken = accessTokenForRole(UserRole.CUSTOMER);
         String addBody = objectMapper.writeValueAsString(Map.of(
                 "variantId", variant.getId(),
@@ -3890,6 +4125,11 @@ class LyraShopApplicationTests {
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.items[0].quantity").value(2))
                 .andExpect(jsonPath("$.items[0].sku").value(variant.getSku()))
+                .andExpect(jsonPath("$.items[0].productId").value(product.getId().toString()))
+                .andExpect(jsonPath("$.items[0].productName").value(product.getName()))
+                .andExpect(jsonPath("$.items[0].productSlug").value(product.getSlug()))
+                .andExpect(jsonPath("$.items[0].imageUrl").value("https://example.com/cart-primary.jpg"))
+                .andExpect(jsonPath("$.items[0].stock").value(4))
                 .andExpect(jsonPath("$.totalAmount").value(30110.00));
         mockMvc.perform(post("/api/v1/cart/items")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
@@ -3900,10 +4140,13 @@ class LyraShopApplicationTests {
                         ))))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+        variant.adjustInventory(3);
+        productVariantRepository.saveAndFlush(variant);
         mockMvc.perform(get("/api/v1/cart")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items[0].quantity").value(2));
+                .andExpect(jsonPath("$.items[0].quantity").value(2))
+                .andExpect(jsonPath("$.items[0].stock").value(3));
         mockMvc.perform(delete("/api/v1/cart")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
                 .andExpect(status().isNoContent());
@@ -4138,8 +4381,8 @@ class LyraShopApplicationTests {
         assertThat(MYSQL.isRunning()).isTrue();
         assertThat(jdbcTemplate.queryForObject("SELECT 1", Integer.class)).isEqualTo(1);
         assertThat(currentMigration).isNotNull();
-        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("53"));
-        assertThat(currentMigration.getDescription()).isEqualTo("retain cart until qr payment");
+        assertThat(currentMigration.getVersion()).isEqualTo(MigrationVersion.fromVersion("54"));
+        assertThat(currentMigration.getDescription()).isEqualTo("persist shipping recipient name");
         assertThat(currentMigration.getState()).isEqualTo(MigrationState.SUCCESS);
         assertThat(flyway.validateWithResult().validationSuccessful).isTrue();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
@@ -4165,12 +4408,13 @@ class LyraShopApplicationTests {
                       'orders',
                       'order_items',
                       'reviews',
+                      'checkout_guards',
                       'flyway_schema_history'
                   )
                 """,
                 Integer.class
         );
-        assertThat(expectedTables).isEqualTo(12);
+        assertThat(expectedTables).isEqualTo(13);
     }
 
     @Test

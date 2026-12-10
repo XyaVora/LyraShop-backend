@@ -51,6 +51,16 @@ public interface ShopOrderRepository extends JpaRepository<ShopOrder, UUID>, Jpa
     Optional<ShopOrder> findByUserIdAndIdempotencyKey(UUID userId, String idempotencyKey);
 
     @Query("""
+            select count(o) > 0 from ShopOrder o
+            where o.userId = :userId
+              and o.paymentMethod = com.lyrashop.order.entity.PaymentMethod.SEPAY
+              and o.paymentStatus = com.lyrashop.order.entity.PaymentStatus.UNPAID
+              and o.status = com.lyrashop.order.entity.OrderStatus.PENDING
+              and (o.expiresAt is null or o.expiresAt > :now)
+            """)
+    boolean hasPendingSepayOrder(@Param("userId") UUID userId, @Param("now") java.time.Instant now);
+
+    @Query("""
             select o.id from ShopOrder o
             where o.status = com.lyrashop.order.entity.OrderStatus.PENDING
               and o.paymentStatus = com.lyrashop.order.entity.PaymentStatus.UNPAID

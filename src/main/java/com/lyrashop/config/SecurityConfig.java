@@ -117,7 +117,7 @@ public class SecurityConfig {
                                 "/api/v1/categories",
                                 "/api/v1/categories/*"
                         ).permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/products", "/api/v1/products/*",
+                        .requestMatchers(HttpMethod.GET, "/api/v1/products", "/api/v1/products/*", "/api/v1/products/by-slug/*",
                                 "/api/v1/products/*/related", "/api/v1/brand", "/api/v1/store-policy").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/files/*").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/products/{productId}/reviews").permitAll()

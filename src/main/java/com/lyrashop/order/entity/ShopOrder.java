@@ -94,6 +94,9 @@ public class ShopOrder {
     @Column(name = "shipping_phone", nullable = false, length = 20)
     private String shippingPhone;
 
+    @Column(name = "shipping_recipient_name", length = 255, updatable = false)
+    private String shippingRecipientName;
+
     @Column(name = "note", columnDefinition = "text")
     private String note;
 
@@ -214,6 +217,15 @@ public class ShopOrder {
     public void assignIdempotencyKey(String value) {
         this.idempotencyKey = value;
     }
+
+    public void assignShippingRecipientName(String value) {
+        if (value == null || value.isBlank() || value.strip().length() > 255) {
+            throw new IllegalArgumentException("shipping recipient name is required and must be at most 255 characters");
+        }
+        this.shippingRecipientName = value.strip();
+    }
+
+    public String getShippingRecipientName() { return shippingRecipientName; }
 
     public void assignExpiration(Instant value) {
         this.expiresAt = value;

@@ -1,7 +1,7 @@
 # LyraShop database snapshot
 
 This directory is the review/import snapshot derived from the backend's
-Flyway migrations V1-V53. Flyway migrations remain the source of truth for the
+Flyway migrations V1-V54. Flyway migrations remain the source of truth for the
 running application.
 
 ## Files
@@ -21,8 +21,8 @@ disposable inspection database; do not run them against the local Docker
 database managed by Flyway.
 
 Do not baseline a schema-only import. Load `02_seed_data.sql` first, then use
-baseline version 53 only when the backend intentionally points at this
-Workbench database. Otherwise the V1-V53 data migrations are skipped and the
+baseline version 54 only when the backend intentionally points at this
+Workbench database. Otherwise the V1-V54 data migrations are skipped and the
 catalog remains empty.
 
 Regenerate all snapshots after adding a migration:
@@ -33,7 +33,7 @@ Regenerate all snapshots after adding a migration:
 
 ## Current inventory
 
-The final schema contains 41 application tables:
+The final schema contains 42 application tables:
 
 Flyway V45 removes the VNPay gateway table and deletes all VNPay orders,
 dependent transaction records, saved VNPay payment tokens, and related admin
@@ -60,6 +60,12 @@ V53 adds the nullable original cart row ID to `order_items`. New QR checkouts
 retain their cart until payment is confirmed. Legacy orders remain unlinked,
 so their later confirmation cannot delete newer cart selections.
 
+V54 adds nullable `orders.shipping_recipient_name` for the recipient captured at
+checkout. It leaves historical orders unchanged because the buyer's current
+profile is not reliable evidence of the original recipient. Its `checkout_guards`
+table supplies a transaction-scoped lock per customer without locking cart/user
+parent rows. Guard rows contain no payment state and require no timeout reset.
+
 | Area | Tables |
 | --- | --- |
 | Identity and security | `users`, `refresh_sessions`, `password_reset_tokens`, `email_verification_tokens` |
@@ -68,7 +74,7 @@ so their later confirmation cannot delete newer cart selections.
 | Orders and fulfillment | `orders`, `order_items`, `tracking_events`, `customer_return_requests`, `customer_return_items`, `customer_return_evidence`, `return_evidence_uploads`, `order_refunds`, `sepay_payment_requests`, `sepay_webhook_transactions`, `sepay_api_transactions`, `sepay_reconciliation_resolutions` |
 | Promotions | `promotions`, `promotion_products`, `vouchers`, `voucher_redemptions` |
 | Customer profile | `shipping_addresses`, `payment_methods`, `search_history`, `newsletter_subscriptions`, `loyalty_accounts`, `loyalty_transactions`, `customer_support_notes` |
-| Operations and content | `email_outbox`, `brand_settings`, `inventory_adjustments`, `admin_audit_logs`, `admin_notification_reads` |
+| Operations and content | `email_outbox`, `brand_settings`, `inventory_adjustments`, `admin_audit_logs`, `admin_notification_reads`, `checkout_guards` |
 
 V52 adds 12 active vouchers (five fixed discounts, four capped percentage
 discounts, and three shipping offers), bringing the sample catalog to 15 codes.

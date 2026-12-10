@@ -249,11 +249,23 @@ public class ProductService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ProductDetailResult getActiveDetail(UUID id) {
-        ProductResult product = getActive(id);
+        return detail(getActive(id));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ProductDetailResult getActiveDetailBySlug(String slug) {
+        Product product = productRepository.findOne(ProductSpecifications.slug(slug)
+                        .and(ProductSpecifications.active())
+                        .and(ProductSpecifications.categoryActive()))
+                .orElseThrow(ProductNotFoundException::new);
+        return detail(withSummary(product, summariesFor(List.of(product.getId()))));
+    }
+
+    private ProductDetailResult detail(ProductResult product) {
         return new ProductDetailResult(
                 product,
-                productVariantService.listActiveForProduct(id),
-                productImageService.listForProduct(id)
+                productVariantService.listActiveForProduct(product.id()),
+                productImageService.listForProduct(product.id())
         );
     }
 

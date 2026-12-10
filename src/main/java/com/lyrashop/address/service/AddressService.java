@@ -10,11 +10,17 @@ import com.lyrashop.address.dto.AddressRequest;
 import com.lyrashop.address.dto.AddressResponse;
 import com.lyrashop.address.entity.ShippingAddress;
 import com.lyrashop.address.repository.ShippingAddressRepository;
+import com.lyrashop.user.repository.UserRepository;
+import com.lyrashop.user.service.UserNotFoundException;
 
 @Service
 public class AddressService {
     private final ShippingAddressRepository addresses;
-    public AddressService(ShippingAddressRepository addresses) { this.addresses = addresses; }
+    private final UserRepository users;
+    public AddressService(ShippingAddressRepository addresses, UserRepository users) {
+        this.addresses = addresses;
+        this.users = users;
+    }
 
     @Transactional(readOnly = true)
     public List<AddressResponse> list(UUID userId) {
@@ -24,8 +30,10 @@ public class AddressService {
 
     @Transactional
     public AddressResponse create(UUID userId, AddressRequest request) {
-        boolean makeDefault = request.isDefault() || addresses.countByUserId(userId) == 0;
-        if (makeDefault) addresses.clearDefault(userId);
+        lockUser(userId);
+        var existing = addresses.findAllByUserIdOrderByDefaultAddressDescCreatedAtAsc(userId);
+        boolean makeDefault = request.isDefault() || existing.stream().noneMatch(ShippingAddress::isDefaultAddress);
+        if (makeDefault) existing.forEach(ShippingAddress::removeDefault);
         var address = ShippingAddress.create(userId, request.recipientName(), request.phone(), request.addressLine(),
                 request.ward(), request.district(), request.city(), makeDefault);
         return AddressResponse.from(addresses.saveAndFlush(address));
@@ -33,15 +41,20 @@ public class AddressService {
 
     @Transactional
     public AddressResponse update(UUID userId, UUID id, AddressRequest request) {
+        lockUser(userId);
         ShippingAddress address = require(userId, id);
-        if (request.isDefault()) addresses.clearDefault(userId);
+        var existing = addresses.findAllByUserIdOrderByDefaultAddressDescCreatedAtAsc(userId);
+        boolean makeDefault = request.isDefault() || address.isDefaultAddress()
+                || existing.stream().noneMatch(ShippingAddress::isDefaultAddress);
+        if (makeDefault) existing.stream().filter(other -> !other.getId().equals(id)).forEach(ShippingAddress::removeDefault);
         address.update(request.recipientName(), request.phone(), request.addressLine(), request.ward(),
-                request.district(), request.city(), request.isDefault());
+                request.district(), request.city(), makeDefault);
         return AddressResponse.from(addresses.saveAndFlush(address));
     }
 
     @Transactional
     public void delete(UUID userId, UUID id) {
+        lockUser(userId);
         ShippingAddress address = require(userId, id);
         boolean wasDefault = address.isDefaultAddress();
         addresses.delete(address);
@@ -54,13 +67,19 @@ public class AddressService {
 
     @Transactional
     public AddressResponse setDefault(UUID userId, UUID id) {
+        lockUser(userId);
         ShippingAddress address = require(userId, id);
-        addresses.clearDefault(userId);
+        addresses.findAllByUserIdOrderByDefaultAddressDescCreatedAtAsc(userId).stream()
+                .filter(other -> !other.getId().equals(id)).forEach(ShippingAddress::removeDefault);
         address.makeDefault();
         return AddressResponse.from(addresses.saveAndFlush(address));
     }
 
     private ShippingAddress require(UUID userId, UUID id) {
         return addresses.findByIdAndUserId(id, userId).orElseThrow(AddressNotFoundException::new);
+    }
+
+    private void lockUser(UUID userId) {
+        users.findByIdForUpdate(userId).orElseThrow(UserNotFoundException::new);
     }
 }

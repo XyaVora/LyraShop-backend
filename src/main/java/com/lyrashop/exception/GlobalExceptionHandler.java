@@ -40,6 +40,7 @@ import com.lyrashop.user.service.UserNotFoundException;
 import com.lyrashop.user.service.SelfAdminMutationException;
 import com.lyrashop.order.service.EmptyCartException;
 import com.lyrashop.order.service.InvalidOrderStatusException;
+import com.lyrashop.order.service.PendingSepayOrderException;
 import com.lyrashop.order.service.InvalidPaymentMethodException;
 import com.lyrashop.order.service.OrderNotFoundException;
 import com.lyrashop.order.service.InvalidVoucherException;
@@ -462,6 +463,14 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiErrorResponse> handleOrderNotFound(OrderNotFoundException exception, HttpServletRequest request) {
         return problem(HttpStatus.NOT_FOUND, ApiErrorResponse.of(
                 HttpStatus.NOT_FOUND.value(), "ORDER_NOT_FOUND", "Order was not found", request.getRequestURI()));
+    }
+
+    @ExceptionHandler(PendingSepayOrderException.class)
+    ResponseEntity<ApiErrorResponse> handlePendingSepayOrder(PendingSepayOrderException exception, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, ApiErrorResponse.of(
+                HttpStatus.CONFLICT.value(), "PENDING_SEPAY_ORDER",
+                "Bạn có đơn QR đang chờ thanh toán. Vui lòng tiếp tục thanh toán hoặc hủy đơn trước khi đặt lại.",
+                request.getRequestURI()));
     }
 
     @ExceptionHandler(InvalidOrderStatusException.class)

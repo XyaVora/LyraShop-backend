@@ -82,7 +82,7 @@ chmod +x scripts/local-up.sh scripts/local-down.sh
 
 The script starts MySQL on `127.0.0.1:3307` (container port `3306`), then runs
 the API with the `dev` profile. On an empty database, Flyway creates
-`flyway_schema_history`, applies V1-V53, and loads the sample catalog.
+`flyway_schema_history`, applies V1-V54, and loads the sample catalog.
 
 - API: `http://127.0.0.1:8080`
 - Readiness: `http://127.0.0.1:8081/actuator/health/readiness`
@@ -157,7 +157,7 @@ cannot be demoted.
 The SQL exports are for inspection or review in a separate MySQL database.
 They are not the normal way to initialize the backend database.
 
-- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V53
+- `lyrashop_schema.sql` and `database/01_schema.sql` contain the V1-V54
   structure. They are destructive: each run drops and recreates
   `lyrashop_db`.
 - `database/02_seed_data.sql` loads the sample users, catalog, orders,
@@ -178,7 +178,7 @@ If the backend must intentionally use a database imported through Workbench,
 run both files first, then establish Flyway history once:
 
 ```powershell
-.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=53"
+.\gradlew.bat bootRun --args="--spring.profiles.active=dev --spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=54"
 ```
 
 After the baseline succeeds, use the normal command:
@@ -188,7 +188,7 @@ After the baseline succeeds, use the normal command:
 ```
 
 Never baseline a schema-only import before loading `02_seed_data.sql`.
-Baselining tells Flyway to skip V1-V53, including their seed operations; the
+Baselining tells Flyway to skip V1-V54, including their seed operations; the
 result is an empty catalog and missing sample accounts.
 
 Check an imported database with:
@@ -210,7 +210,7 @@ applies `src/main/resources/db/migration` there automatically.
 
 - `Found non-empty schema ... but no schema history table`: either recreate an
   empty database and let Flyway migrate it, or baseline only after a complete
-  V53 Workbench schema-and-seed import.
+  V54 Workbench schema-and-seed import.
 - `Duplicate column name`: an old or partial schema is being reused. Do not
   continue individual `ALTER TABLE` statements; use the current destructive
   snapshot for an inspection database, or reset the Flyway-managed local
@@ -219,7 +219,7 @@ applies `src/main/resources/db/migration` there automatically.
   load `database/02_seed_data.sql` into an intentionally baselined Workbench
   database.
 - `Brand settings are not configured`: V28 repairs the required singleton on
-  Flyway-managed databases. A database snapshot baselined at V53 must have the
+  Flyway-managed databases. A database snapshot baselined at V54 must have the
   seed file loaded before baseline.
 
 ## Authentication API
@@ -433,6 +433,44 @@ paid warehouse returns awaiting a refund. The storefront shows delivery failure,
 return progress, and the outstanding refund rather than asking for payment again.
 V48 adds the delivery fields and allowed states without changing existing orders.
 
+## Browser regression suite
+
+With Docker (Linux containers), Java/Gradle and both UI dependency sets installed,
+run `npm --prefix ../LyraShop-frontend run test:e2e`. Playwright starts the shop
+and admin on dedicated loopback ports, builds this backend and uses
+`scripts/browser-test-backend.mjs` to create a disposable pinned MySQL database.
+It never reads this repository's `.env` or uses an existing customer database.
+Mail, bank polling and automatic payment confirmation are disabled. The suite
+uses the real local API and admin UI; bank transfers/carrier calls are not made.
+
+The five journeys run at desktop and mobile viewport sizes: catalog/search and
+direct links, network-error recovery, unpaid QR Back/reload/cancel, two-tab QR
+confirmation preserving later cart additions, and selected-item COD through
+admin fulfillment and real review display. See the storefront README for
+browser prerequisites, ports, artifacts and commands. The fixture terminates its
+own Java process and removes its disposable MySQL container after the run.
+
+## Cart metadata and product lookup
+
+Every cart response (including selected-item quotes and cart mutations) includes
+`productId`, `productName`, `productSlug`, `imageUrl` and current variant `stock`
+on each line, in addition to pricing and quantity. `imageUrl` uses the primary
+product image, falling back to its first sorted image, or null when absent.
+The storefront no longer loads or caches the first 100 catalog products to
+display the cart. Stock is refreshed from the cart response and quantity controls
+respect stock and the server limit of 99 units.
+
+`GET /api/v1/products/by-slug/{slug}` returns the same full public product detail
+as the UUID route, including variants and images. Inactive products and inactive
+categories remain hidden. Direct storefront links and reloads use this endpoint
+instead of scanning the first catalog page. Product detail reads only share
+in-flight requests; completed reads are not cached for the browser session.
+
+Search uses server pagination (12 products per page), reports `totalElements`,
+and keeps keyword, category, sort and page in the URL. Filter changes return to
+page one; an out-of-range page redirects to the last available page. Request
+failures display a retry action instead of an empty-search message.
+
 ## QR checkout and cart retention
 
 Creating an unpaid SePay order reserves stock but keeps its products in the
@@ -451,6 +489,35 @@ V53 stores the nullable original cart row ID on each new order item. Existing
 orders remain unlinked because their checkouts already cleared the cart; their
 payment confirmation must not remove newer cart items. No historical cart
 contents are recreated by this migration.
+
+## Checkout recipient and concurrent requests
+
+New checkouts serialize on a dedicated per-customer guard row before reading idempotency
+or pending-order state. Replaying the same `Idempotency-Key` returns the original
+order. A different request while a non-expired unpaid SePay order is pending
+returns `409` with code `PENDING_SEPAY_ORDER`; this also prevents accidentally
+placing COD alongside that pending QR checkout. The storefront offers to resume
+the existing QR order. Cancel or finish that payment before placing a new order.
+Different customers do not share the checkout lock. The guard is independent of
+cart/user foreign keys to avoid reversing the lock order used by cart edits.
+
+`POST /api/v1/orders` accepts `shippingRecipientName` (trimmed, at most 255
+characters), and order responses return that persisted snapshot to the customer
+and admin. The storefront always supplies the entered recipient. Older clients
+that omit it use the buyer's current name at creation time. Later profile/address
+changes do not change the recipient on an existing order. V54 adds the nullable
+column; historical orders stay null and are labelled as missing a saved recipient.
+
+Saved addresses retain exactly one default while addresses remain. Saving an
+unchanged default or selecting it repeatedly is safe. Select another address to
+change the default; deleting the default chooses a remaining address. Address
+mutations serialize per user and update managed entities rather than clearing
+defaults with a bulk update that can leave stale entity state.
+
+The agreed return-request window is **7 days after delivery**. Storefront return
+copy uses that window; `GET /api/v1/store-policy` and each order's `returnDeadline`
+remain the authoritative API values. These are requests for return/refund, not
+an automatic size-exchange or bank-transfer service.
 
 ## Dashboard revenue reports
 

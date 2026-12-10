@@ -1,7 +1,7 @@
 -- LyraShop complete inspection database (schema + seed records).
 -- Generated file. Prefer 01_schema.sql and 02_seed_data.sql for easier review.
 
--- Generated from Flyway V1-V53. Do not edit by hand.
+-- Generated from Flyway V1-V54. Do not edit by hand.
 -- MySQL 8.0+. DESTRUCTIVE: recreates the local inspection database.
 SET NAMES utf8mb4;
 SET time_zone = '+00:00';
@@ -986,6 +986,18 @@ CREATE INDEX idx_orders_report_created ON orders (created_at, id);
 -- =============================================================================
 
 ALTER TABLE order_items ADD COLUMN checkout_cart_item_id BIGINT NULL;
+
+
+-- =============================================================================
+-- V54__persist_shipping_recipient_name - structure
+-- =============================================================================
+
+ALTER TABLE orders ADD COLUMN shipping_recipient_name VARCHAR(255) NULL;
+
+CREATE TABLE checkout_guards (
+    user_id BINARY(16) NOT NULL,
+    CONSTRAINT pk_checkout_guards PRIMARY KEY (user_id)
+) ENGINE=InnoDB;
 
 SET FOREIGN_KEY_CHECKS = 1;
 

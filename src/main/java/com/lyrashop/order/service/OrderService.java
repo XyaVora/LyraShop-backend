@@ -55,6 +55,8 @@ import com.lyrashop.promotion.service.PromotionService;
 import com.lyrashop.cart.service.StorePricing;
 import com.lyrashop.user.service.LoyaltyService;
 import com.lyrashop.config.OrderProperties;
+import com.lyrashop.user.repository.UserRepository;
+import com.lyrashop.user.service.UserNotFoundException;
 
 @Service
 public class OrderService {
@@ -80,6 +82,8 @@ public class OrderService {
     private final InventoryAdjustmentRepository inventoryAdjustments;
     private final OrderActivityService activity;
     private final CheckoutCartService checkoutCart;
+    private final UserRepository users;
+    private final CheckoutGuard checkoutGuard;
 
     public OrderService(
             ShopOrderRepository orders,
@@ -101,7 +105,9 @@ public class OrderService {
             OrderRefundRepository refunds,
             InventoryAdjustmentRepository inventoryAdjustments,
             OrderActivityService activity,
-            CheckoutCartService checkoutCart
+            CheckoutCartService checkoutCart,
+            UserRepository users,
+            CheckoutGuard checkoutGuard
     ) {
         this.orders = orders;
         this.carts = carts;
@@ -123,11 +129,16 @@ public class OrderService {
         this.inventoryAdjustments = inventoryAdjustments;
         this.activity = activity;
         this.checkoutCart = checkoutCart;
+        this.users = users;
+        this.checkoutGuard = checkoutGuard;
     }
 
     @Transactional
     public OrderResponse create(UUID userId, CreateOrderRequest request, String rawIdempotencyKey) {
         String idempotencyKey = normalizeIdempotencyKey(rawIdempotencyKey);
+        // Lock before any consistent read: a waiting checkout must see the first
+        // checkout's committed order/cart under MySQL REPEATABLE READ.
+        checkoutGuard.acquire(userId);
         if (idempotencyKey != null) {
             ShopOrder existing = orders.findByUserIdAndIdempotencyKey(userId, idempotencyKey).orElse(null);
             if (existing != null) {
@@ -146,6 +157,7 @@ public class OrderService {
         if (paymentMethod == PaymentMethod.SEPAY && !sepay.enabled()) {
             throw new InvalidPaymentMethodException();
         }
+        if (orders.hasPendingSepayOrder(userId, Instant.now())) throw new PendingSepayOrderException();
         Cart cart = carts.findByUserId(userId).orElseThrow(EmptyCartException::new);
         List<CartItem> items = CartSelection.select(
                 cartItems.findAllByCartIdOrderByIdAsc(cart.getId()), request.cartItemIds());
@@ -163,6 +175,11 @@ public class OrderService {
                 request.shippingPhone(),
                 request.note()
         );
+        String recipientName = request.shippingRecipientName();
+        if (recipientName == null) {
+            recipientName = users.findById(userId).orElseThrow(UserNotFoundException::new).getFullName();
+        }
+        order.assignShippingRecipientName(recipientName);
         order.assignIdempotencyKey(idempotencyKey);
         order.assignExpiration(Instant.now().plus(paymentMethod == PaymentMethod.SEPAY
                 ? orderProperties.sepayPaymentTtl() : orderProperties.confirmationTtl()));

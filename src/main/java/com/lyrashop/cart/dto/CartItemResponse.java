@@ -11,6 +11,11 @@ public record CartItemResponse(
         String color,
         BigDecimal unitPrice,
         int quantity,
-        BigDecimal subtotal
+        BigDecimal subtotal,
+        UUID productId,
+        String productName,
+        String productSlug,
+        String imageUrl,
+        int stock
 ) {
 }

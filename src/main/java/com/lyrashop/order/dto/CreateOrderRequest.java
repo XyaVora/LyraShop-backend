@@ -17,7 +17,8 @@ public record CreateOrderRequest(
         boolean giftWrap,
         @Size(max = 500) String giftMessage,
         @PositiveOrZero long loyaltyCoins,
-        @Size(min = 1) List<@NotNull @Positive Long> cartItemIds
+        @Size(min = 1) List<@NotNull @Positive Long> cartItemIds,
+        @Size(max = 255) String shippingRecipientName
 ) {
     public CreateOrderRequest {
         shippingAddress = shippingAddress == null ? null : shippingAddress.strip();
@@ -26,5 +27,6 @@ public record CreateOrderRequest(
         paymentMethod = paymentMethod == null ? null : paymentMethod.strip();
         voucherCode = voucherCode == null || voucherCode.isBlank() ? null : voucherCode.strip().toUpperCase();
         giftMessage = giftMessage == null || giftMessage.isBlank() ? null : giftMessage.strip();
+        shippingRecipientName = shippingRecipientName == null || shippingRecipientName.isBlank() ? null : shippingRecipientName.strip();
     }
 }

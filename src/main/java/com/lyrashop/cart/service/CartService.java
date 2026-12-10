@@ -2,6 +2,8 @@ package com.lyrashop.cart.service;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -20,6 +22,8 @@ import com.lyrashop.cart.repository.CartItemRepository;
 import com.lyrashop.cart.repository.CartRepository;
 import com.lyrashop.catalog.category.repository.CategoryRepository;
 import com.lyrashop.catalog.product.entity.Product;
+import com.lyrashop.catalog.product.entity.ProductImage;
+import com.lyrashop.catalog.product.repository.ProductImageRepository;
 import com.lyrashop.catalog.product.repository.ProductRepository;
 import com.lyrashop.catalog.variant.entity.ProductVariant;
 import com.lyrashop.catalog.variant.repository.ProductVariantRepository;
@@ -38,6 +42,7 @@ public class CartService {
     private final CategoryRepository categories;
     private final PromotionService promotions;
     private final UserRepository users;
+    private final ProductImageRepository images;
 
     public CartService(
             CartRepository carts,
@@ -46,7 +51,8 @@ public class CartService {
             ProductRepository products,
             CategoryRepository categories,
             PromotionService promotions,
-            UserRepository users
+            UserRepository users,
+            ProductImageRepository images
     ) {
         this.carts = carts;
         this.items = items;
@@ -55,6 +61,7 @@ public class CartService {
         this.categories = categories;
         this.promotions = promotions;
         this.users = users;
+        this.images = images;
     }
 
     @Transactional
@@ -155,8 +162,23 @@ public class CartService {
         List<CartItemResponse> responses = new ArrayList<>();
         BigDecimal subtotal = BigDecimal.ZERO.setScale(2);
         BigDecimal discountedSubtotal = BigDecimal.ZERO.setScale(2);
+        Map<UUID, Product> cartProducts = new HashMap<>();
+        Map<UUID, String> productImages = new HashMap<>();
+        Map<UUID, ProductVariant> cartVariants = new HashMap<>();
         for (CartItem item : cartItems) {
-            ProductVariant variant = variants.findById(item.getVariantId()).orElseThrow(VariantNotFoundException::new);
+            cartVariants.computeIfAbsent(item.getVariantId(), id ->
+                    variants.findById(id).orElseThrow(VariantNotFoundException::new));
+        }
+        List<UUID> productIds = cartVariants.values().stream().map(ProductVariant::getProductId).distinct().toList();
+        if (!productIds.isEmpty()) {
+            images.findAllByProductIdInOrderByProductIdAscSortOrderAscIdAsc(productIds).stream()
+                    .sorted(Comparator.comparing(ProductImage::isPrimary).reversed())
+                    .forEach(image -> productImages.putIfAbsent(image.getProductId(), image.getUrl()));
+        }
+        for (CartItem item : cartItems) {
+            ProductVariant variant = cartVariants.get(item.getVariantId());
+            Product product = cartProducts.computeIfAbsent(variant.getProductId(), id ->
+                    products.findById(id).orElseThrow(VariantNotFoundException::new));
             BigDecimal unitPrice = promotionPrices.getOrDefault(variant.getProductId(), variant.getPrice()).min(variant.getPrice());
             BigDecimal itemSubtotal = unitPrice.multiply(BigDecimal.valueOf(item.getQuantity()));
             subtotal = subtotal.add(variant.getPrice().multiply(BigDecimal.valueOf(item.getQuantity())));
@@ -169,7 +191,12 @@ public class CartService {
                     variant.getColor(),
                     unitPrice,
                     item.getQuantity(),
-                    itemSubtotal
+                    itemSubtotal,
+                    product.getId(),
+                    product.getName(),
+                    product.getSlug(),
+                    productImages.get(product.getId()),
+                    variant.getStock()
             ));
         }
         BigDecimal discount = subtotal.subtract(discountedSubtotal);

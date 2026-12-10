@@ -61,6 +61,17 @@ public class ProductController {
         return ProductDetailResponse.from(productService.getActiveDetail(productId));
     }
 
+    @GetMapping(path = "/by-slug/{slug}", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ProductDetailResponse getBySlug(@PathVariable String slug) {
+        String normalized;
+        try {
+            normalized = com.lyrashop.catalog.product.entity.Product.normalizeSlug(slug);
+        } catch (IllegalArgumentException exception) {
+            throw new ProductNotFoundException();
+        }
+        return ProductDetailResponse.from(productService.getActiveDetailBySlug(normalized));
+    }
+
     @GetMapping(path = "/featured", produces = MediaType.APPLICATION_JSON_VALUE)
     public List<ProductResponse> featured(@RequestParam(defaultValue = "8") int size) {
         return productService.publicResponses(productService.featured(size));

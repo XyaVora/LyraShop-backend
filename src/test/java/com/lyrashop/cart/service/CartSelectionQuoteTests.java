@@ -13,6 +13,9 @@ import com.lyrashop.cart.entity.CartItem;
 import com.lyrashop.cart.repository.CartRepository;
 import com.lyrashop.cart.repository.CartItemRepository;
 import com.lyrashop.catalog.variant.entity.ProductVariant;
+import com.lyrashop.catalog.product.entity.Product;
+import com.lyrashop.catalog.product.repository.ProductRepository;
+import com.lyrashop.catalog.product.repository.ProductImageRepository;
 import com.lyrashop.catalog.variant.repository.ProductVariantRepository;
 import com.lyrashop.promotion.service.PromotionService;
 import com.lyrashop.user.entity.User;
@@ -47,7 +50,10 @@ class CartSelectionQuoteTests {
         when(variant.getProductId()).thenReturn(productId);
         when(variant.getPrice()).thenReturn(new BigDecimal("200000"));
         when(promotions.activePrices()).thenReturn(Map.of(productId, new BigDecimal("100000")));
-        var service = new CartService(carts, items, variants, null, null, promotions, users);
+        var products = mock(ProductRepository.class);
+        when(products.findById(productId)).thenReturn(Optional.of(mock(Product.class)));
+        var service = new CartService(carts, items, variants, products, null, promotions, users,
+                mock(ProductImageRepository.class));
 
         var quote = service.get(userId, List.of(1L));
         assertThat(quote.items()).hasSize(1);

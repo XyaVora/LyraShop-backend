@@ -23,6 +23,10 @@ public final class ProductSpecifications {
         return (root, query, builder) -> builder.equal(root.get("id"), id);
     }
 
+    public static Specification<Product> slug(String slug) {
+        return (root, query, builder) -> builder.equal(root.get("slug"), slug);
+    }
+
     public static Specification<Product> idNot(java.util.UUID id) {
         return (root, query, builder) -> builder.notEqual(root.get("id"), id);
     }
