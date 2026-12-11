@@ -92,11 +92,13 @@ export async function startTestBackend(runtimeDirectory) {
 
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
-      if (/^(SPRING_|DB_|MAIL_|SEPAY_|ORDER_|BOOTSTRAP_|JWT_|CORS_|SERVER_|MANAGEMENT_|NEWSLETTER_|EMAIL_VERIFICATION_|PASSWORD_RESET_|UPLOAD_|FLYWAY_)/i.test(key)) delete env[key];
+      if (/^(SPRING_|DB_|MAIL_|SEPAY_|ORDER_|BOOTSTRAP_|JWT_|CORS_|SERVER_|MANAGEMENT_|NEWSLETTER_|EMAIL_VERIFICATION_|PASSWORD_RESET_|UPLOAD_|FLYWAY_|OPENAI_|GEMINI_|AI_CHAT_)/i.test(key)) delete env[key];
     }
     const args = [
       '-jar', resolve(root, 'build/libs/app.jar'), '--spring.config.location=classpath:/application.yml',
       '--spring.profiles.active=e2e', '--server.address=127.0.0.1', '--server.port=18080',
+      '--app.support-chat.enabled=false', '--app.support-chat.api-key=',
+      '--app.support-chat.gemini-api-key=',
       '--management.server.port=18081', '--management.server.address=127.0.0.1', '--management.health.mail.enabled=false',
       `--spring.datasource.url=jdbc:mysql://127.0.0.1:${port}/lyrashop_browser?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true`,
       '--spring.datasource.username=lyrashop', '--spring.datasource.password=e2e-local-only',

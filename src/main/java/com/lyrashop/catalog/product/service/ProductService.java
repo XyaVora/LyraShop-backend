@@ -177,16 +177,26 @@ public class ProductService {
 
     @Transactional(readOnly = true)
     public Page<ProductResult> list(ProductQuery query) {
+        return list(query, false);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ProductResult> listForSupport(ProductQuery query) {
+        return list(query, true);
+    }
+
+    private Page<ProductResult> list(ProductQuery query, boolean support) {
         PageRequest pageable = PageRequest.of(query.page(), query.size(), query.sort().toSort());
         var specification = ProductSpecifications.active()
                 .and(ProductSpecifications.categoryActive());
         if (query.keyword() != null) {
-            specification = specification.and(ProductSpecifications.keyword(query.keyword()));
+            specification = specification.and(support ? ProductSpecifications.nameOrSlugKeyword(query.keyword())
+                    : ProductSpecifications.keyword(query.keyword()));
         }
-        if (query.minPrice() != null) {
+        if (!support && query.minPrice() != null) {
             specification = specification.and(ProductSpecifications.minPrice(query.minPrice()));
         }
-        if (query.maxPrice() != null) {
+        if (!support && query.maxPrice() != null) {
             specification = specification.and(ProductSpecifications.maxPrice(query.maxPrice()));
         }
         if (query.categorySlug() != null) {
@@ -198,7 +208,9 @@ public class ProductService {
             }
             specification = specification.and(ProductSpecifications.categoryId(categoryId));
         }
-        if (query.variantSize() != null || query.color() != null) {
+        if (support) {
+            specification = specification.and(ProductSpecifications.stockedVariant(query));
+        } else if (query.variantSize() != null || query.color() != null) {
             specification = specification.and(
                     ProductSpecifications.activeVariant(query.variantSize(), query.color())
             );

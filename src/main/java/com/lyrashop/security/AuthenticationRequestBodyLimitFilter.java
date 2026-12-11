@@ -27,6 +27,8 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 
 public class AuthenticationRequestBodyLimitFilter extends OncePerRequestFilter {
+    private static final RequestMatcher SUPPORT_CHAT_REQUEST = PathPatternRequestMatcher.withDefaults()
+            .matcher(HttpMethod.POST, "/api/v1/support-chat");
 
     private static final RequestMatcher AUTHENTICATION_REQUEST = new OrRequestMatcher(
             PathPatternRequestMatcher.withDefaults()
@@ -39,6 +41,7 @@ public class AuthenticationRequestBodyLimitFilter extends OncePerRequestFilter {
                     .matcher(HttpMethod.POST, "/api/v1/auth/logout")
     );
     private static final RequestMatcher BUSINESS_REQUEST = new OrRequestMatcher(
+            SUPPORT_CHAT_REQUEST,
             PathPatternRequestMatcher.withDefaults().matcher("/api/v1/admin/**"),
             PathPatternRequestMatcher.withDefaults().matcher("/api/v1/cart"),
             PathPatternRequestMatcher.withDefaults().matcher("/api/v1/cart/**"),
@@ -82,6 +85,7 @@ public class AuthenticationRequestBodyLimitFilter extends OncePerRequestFilter {
         int maxRequestBodyBytes = AUTHENTICATION_REQUEST.matches(request)
                 ? authenticationMaxRequestBodyBytes
                 : businessMaxRequestBodyBytes;
+        if (SUPPORT_CHAT_REQUEST.matches(request)) maxRequestBodyBytes = 32768;
         if (request.getContentLengthLong() > maxRequestBodyBytes) {
             reject(request, response);
             return;

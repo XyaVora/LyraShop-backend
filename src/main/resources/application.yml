@@ -48,6 +48,13 @@ server:
     include-exception: false
 
 app:
+  support-chat:
+    enabled: ${AI_CHAT_ENABLED:false}
+    provider: ${AI_CHAT_PROVIDER:gemini}
+    api-key: ${OPENAI_API_KEY:}
+    model: ${OPENAI_CHAT_MODEL:gpt-5.4-mini}
+    gemini-api-key: ${GEMINI_API_KEY:}
+    gemini-model: ${GEMINI_CHAT_MODEL:gemini-3.1-flash-lite}
   uploads:
     directory: ${UPLOAD_DIR:${java.io.tmpdir}/lyrashop-uploads}
     max-bytes: ${UPLOAD_MAX_BYTES:2097152}

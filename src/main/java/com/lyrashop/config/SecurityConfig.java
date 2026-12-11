@@ -36,6 +36,7 @@ import com.lyrashop.exception.ApiErrorWriter;
 import com.lyrashop.security.AuthenticationRequestBodyLimitFilter;
 import com.lyrashop.security.RestSecurityErrorHandler;
 import com.lyrashop.user.entity.UserRole;
+import com.lyrashop.support.SupportChatProperties;
 
 @Configuration
 @EnableMethodSecurity
@@ -49,7 +50,8 @@ import com.lyrashop.user.entity.UserRole;
         EmailVerificationProperties.class,
         NewsletterProperties.class,
         OrderProperties.class,
-        OrderNotificationProperties.class
+        OrderNotificationProperties.class,
+        SupportChatProperties.class
 })
 public class SecurityConfig {
 
@@ -106,6 +108,8 @@ public class SecurityConfig {
                         .requestMatchers("/error").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/support-chat/status").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/support-chat").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/verify-email", "/api/v1/auth/resend-verification").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll()

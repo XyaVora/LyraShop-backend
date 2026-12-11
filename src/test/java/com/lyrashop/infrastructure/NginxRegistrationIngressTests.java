@@ -798,6 +798,22 @@ class NginxRegistrationIngressTests {
     }
 
     @Test
+    void supportChatAcceptsBoundedConversationHistoryAndRejectsOversizeBodies() throws Exception {
+        try (Gateway gateway = startGateway(Policy.highCapacity())) {
+            HttpResponse<String> accepted = send(gateway, "POST", "/api/v1/support-chat",
+                    HttpRequest.BodyPublishers.ofByteArray(new byte[32768]), Map.of());
+            HttpResponse<String> oversized = send(gateway, "POST", "/api/v1/support-chat",
+                    HttpRequest.BodyPublishers.ofByteArray(new byte[32769]), Map.of());
+            HttpResponse<String> chunked = send(gateway, "POST", "/api/v1/support-chat",
+                    HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(new byte[32769])), Map.of());
+            assertThat(accepted.statusCode()).isEqualTo(200);
+            assertThat(header(accepted, "X-Upstream-Id")).isIn("a", "b");
+            assertThat(oversized.statusCode()).isEqualTo(413);
+            assertThat(chunked.statusCode()).isEqualTo(413);
+        }
+    }
+
+    @Test
     void appliesBodyCapToKnownAndChunkedBodies() throws Exception {
         byte[] maximumBody = new byte[8_192];
         byte[] oversizedBody = new byte[8_193];

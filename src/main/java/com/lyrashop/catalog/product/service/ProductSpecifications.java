@@ -73,11 +73,31 @@ public final class ProductSpecifications {
         return (root, query, builder) -> builder.greaterThanOrEqualTo(root.get("basePrice"), price);
     }
 
+    public static Specification<Product> nameOrSlugKeyword(String keyword) {
+        String pattern = "%" + escapeLike(keyword.toLowerCase(Locale.ROOT)) + "%";
+        boolean asciiKeyword = keyword.codePoints().allMatch(codePoint -> codePoint < 128);
+        return (root, query, builder) -> {
+            var nameMatch = builder.like(builder.lower(root.get("name")), pattern, '\\');
+            // Slugs use ascii_bin. Unicode LIKE parameters cannot be coerced to that charset.
+            if (!asciiKeyword) return nameMatch;
+            return builder.or(nameMatch, builder.like(builder.lower(root.get("slug")), pattern, '\\'));
+        };
+    }
+
     public static Specification<Product> maxPrice(java.math.BigDecimal price) {
         return (root, query, builder) -> builder.lessThanOrEqualTo(root.get("basePrice"), price);
     }
 
     public static Specification<Product> activeVariant(String variantSize, String color) {
+        return variantMatch(variantSize, color, null, null, false);
+    }
+
+    public static Specification<Product> stockedVariant(ProductQuery query) {
+        return variantMatch(query.variantSize(), query.color(), query.minPrice(), query.maxPrice(), true);
+    }
+
+    private static Specification<Product> variantMatch(String variantSize, String color,
+            java.math.BigDecimal minPrice, java.math.BigDecimal maxPrice, boolean stocked) {
         return (root, query, builder) -> {
             Subquery<java.util.UUID> subquery = query.subquery(java.util.UUID.class);
             var variant = subquery.from(ProductVariant.class);
@@ -85,6 +105,9 @@ public final class ProductSpecifications {
                     builder.equal(variant.get("productId"), root.get("id")),
                     builder.isTrue(variant.get("active"))
             );
+            if (stocked) match = builder.and(match, builder.greaterThan(variant.get("stock"), 0));
+            if (minPrice != null) match = builder.and(match, builder.greaterThanOrEqualTo(variant.get("price"), minPrice));
+            if (maxPrice != null) match = builder.and(match, builder.lessThanOrEqualTo(variant.get("price"), maxPrice));
             if (variantSize != null) {
                 match = builder.and(
                         match,

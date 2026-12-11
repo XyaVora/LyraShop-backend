@@ -2,6 +2,8 @@
 
 Spring Boot REST API for the LyraShop e-commerce platform.
 
+Chatbot Gemini/OpenAI: cấu hình khóa và gói miễn phí trong [AI_SUPPORT_CHAT.md](docs/AI_SUPPORT_CHAT.md).
+
 ## Requirements
 
 - Java 21

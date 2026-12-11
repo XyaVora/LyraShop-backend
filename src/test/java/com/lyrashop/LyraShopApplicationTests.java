@@ -119,6 +119,8 @@ import jakarta.servlet.http.Cookie;
         webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = {
                 "app.security.cors.allowed-origins=https://shop.example.test",
+                "app.support-chat.enabled=false",
+                "app.support-chat.provider=gemini",
                 "app.sepay.bank-code=VCB",
                 "app.sepay.account-number=1017588888",
                 "app.sepay.account-name=LYRA TEST",
@@ -137,6 +139,92 @@ import jakarta.servlet.http.Cookie;
 )
 @AutoConfigureMockMvc
 class LyraShopApplicationTests {
+    @Autowired
+    private com.lyrashop.support.SupportChatKnowledge supportChatKnowledge;
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"quần tây", "áo sơ mi"})
+    @org.springframework.transaction.annotation.Transactional
+    void supportSearchAcceptsVietnameseNamesWithoutComparingUnicodeAgainstAsciiSlugs(String keyword) throws Exception {
+        String unique = UUID.randomUUID().toString();
+        String categorySlug = "support-unicode-" + unique;
+        Category category = categoryRepository.saveAndFlush(Category.create("Support Unicode " + unique, categorySlug, "", null));
+        Product wanted = productRepository.saveAndFlush(Product.create(keyword + " hồi quy", "unicode-product-" + unique,
+                "", new BigDecimal("100000"), category.getId()));
+        productVariantRepository.saveAndFlush(ProductVariant.create(wanted.getId(), "unicode-sku-" + unique,
+                "M", "Đen", new BigDecimal("650000"), 2));
+        Product descriptionOnly = productRepository.saveAndFlush(Product.create("Khăn phối đồ", "unicode-decoy-" + unique,
+                "Phối cùng " + keyword, new BigDecimal("700000"), category.getId()));
+        productVariantRepository.saveAndFlush(ProductVariant.create(descriptionOnly.getId(), "unicode-decoy-sku-" + unique,
+                "M", "Đen", new BigDecimal("700000"), 2));
+
+        assertThat(jdbcTemplate.queryForObject("SELECT COLLATION_NAME FROM information_schema.COLUMNS "
+                + "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='products' AND COLUMN_NAME='slug'", String.class))
+                .isEqualTo("ascii_bin");
+        var query = objectMapper.createObjectNode().put("keyword", keyword).put("category", categorySlug).put("minPrice", 500000.01);
+        var result = supportChatKnowledge.search(query);
+        assertThat(result).extracting(com.lyrashop.support.SupportChatResponse.ProductCard::id).containsExactly(wanted.getId());
+        assertThat(result.getFirst().variants().getFirst().price()).isEqualByComparingTo("650000");
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void supportSearchStillMatchesAsciiSlugsWhenNamesDoNotContainTheKeyword() {
+        String unique = UUID.randomUUID().toString();
+        String categorySlug = "support-ascii-" + unique;
+        String productSlug = "quan-ascii-" + unique;
+        Category category = categoryRepository.saveAndFlush(Category.create("Support ASCII " + unique, categorySlug, "", null));
+        Product wanted = productRepository.saveAndFlush(Product.create("Phiên bản giới hạn", productSlug,
+                "", new BigDecimal("650000"), category.getId()));
+        productVariantRepository.saveAndFlush(ProductVariant.create(wanted.getId(), "ascii-sku-" + unique,
+                "M", "Đen", new BigDecimal("650000"), 2));
+        var query = objectMapper.createObjectNode().put("keyword", productSlug).put("category", categorySlug);
+        assertThat(supportChatKnowledge.search(query)).extracting(com.lyrashop.support.SupportChatResponse.ProductCard::id)
+                .containsExactly(wanted.getId());
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void supportSearchFindsPantsAboveBudgetBeforePaginationAndIgnoresShirtDescriptions() throws Exception {
+        String unique = UUID.randomUUID().toString();
+        String slug = "support-budget-" + unique;
+        Category category = categoryRepository.saveAndFlush(Category.create("Support budget " + unique, slug, "", null));
+        Product pants = productRepository.saveAndFlush(Product.create("Quần tây hồi quy", "quan-tay-" + unique,
+                "Quần đi làm", new BigDecimal("100000"), category.getId()));
+        productVariantRepository.saveAndFlush(ProductVariant.create(pants.getId(), "pants-" + unique, "M", "Đen", new BigDecimal("650000"), 2));
+        productVariantRepository.saveAndFlush(ProductVariant.create(pants.getId(), "pants-low-" + unique, "L", "Đen", new BigDecimal("450000"), 3));
+        Product shirt = productRepository.saveAndFlush(Product.create("Áo sơ mi hồi quy", "ao-so-mi-" + unique,
+                "Rất hợp để phối cùng quần", new BigDecimal("800000"), category.getId()));
+        productVariantRepository.saveAndFlush(ProductVariant.create(shirt.getId(), "shirt-" + unique, "M", "Đen", new BigDecimal("800000"), 3));
+        for (int i = 0; i < 25; i++) {
+            Product cheap = productRepository.saveAndFlush(Product.create("Quần rẻ " + i, "quan-re-" + i + "-" + unique,
+                    "", new BigDecimal("900000"), category.getId()));
+            productVariantRepository.saveAndFlush(ProductVariant.create(cheap.getId(), "cheap-" + i + "-" + unique,
+                    "M", "Đen", new BigDecimal("200000"), 2));
+        }
+        var result = supportChatKnowledge.search(objectMapper.readTree("{\"keyword\":\"quan\",\"category\":\"" + slug + "\",\"minPrice\":500000.01}"));
+        assertThat(result).hasSize(1);
+        assertThat(result.getFirst().id()).isEqualTo(pants.getId());
+        assertThat(result.getFirst().variants()).hasSize(1);
+        assertThat(result.getFirst().variants().getFirst().price()).isEqualByComparingTo("650000");
+    }
+
+    @Test
+    void supportChatIsPublicButDisabledWithoutAServerKeyAndBoundsItsBody() throws Exception {
+        mockMvc.perform(get("/api/v1/support-chat/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("available").value(false))
+                .andExpect(jsonPath("provider").value("gemini"))
+                .andExpect(header().string("Cache-Control", "no-store"));
+        mockMvc.perform(post("/api/v1/support-chat").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"message\":\"Xin chào\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("code").value("AI_UNAVAILABLE"));
+        mockMvc.perform(post("/api/v1/support-chat").contentType(MediaType.APPLICATION_JSON)
+                        .content("x".repeat(32769)))
+                .andExpect(status().isPayloadTooLarge());
+    }
+
 
     private static final DockerImageName MYSQL_IMAGE = DockerImageName.parse(
             "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
